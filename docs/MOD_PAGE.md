@@ -1,6 +1,6 @@
 # Paradox Mods page text
 
-The text for the mod's page on Paradox Mods, version 0.9.0-beta.3. The short
+The text for the mod's page on Paradox Mods, version 0.9.0-beta.7. The short
 description is also `ShortDescription` in
 `src/WorldEngine.Mod/Properties/PublishConfiguration.xml`; its
 `LongDescription` holds the longer description with the known limits and how
@@ -20,15 +20,22 @@ Game, Custom Maps.
 
 What it generates:
 
-- Terrain from real elevation data, with the sea, lakes and rivers filled with water.
+- Terrain from real elevation data, including national lidar where available in Japan and the Netherlands, and measured sea-floor depths where available.
+- Water for the sea, lakes and rivers.
 - Roads in their real layout: highways and ramps, streets, bridges, some tunnels, roundabouts, turning circles, traffic lights and signs.
 - Real street names on the roads.
 - Rail and tram tracks, pedestrian paths, and outside connections at the map edge.
 - Trees where the real forests, parks and street trees are, in species that fit the place's climate.
-- Ground paint, the place's climate, and natural resources.
+- Ground paint, including mapped rock, scree and tidal flats, and mapped fences and hedges outside built-up blocks.
+- The place's climate and natural resources.
 
-It does not build buildings, zoning, stations or stops. You get the land and
-the networks; the city is yours to build.
+Try **Parking lots (trial)** under **Advanced → Roads** to add parking spaces
+and drive aisles to mapped surface lots. On large maps it starts with the
+largest lots it can connect to roads. The Import report lists how many were
+left out.
+
+Buildings, zoning and stations are outside this beta's scope. The Transit stops
+Layer is held back until it works reliably.
 
 This is a beta, and the roads are not perfect. Real road networks are
 complicated and the game is strict about what it accepts. Most roads come out
@@ -65,7 +72,9 @@ To report a problem, press Report a problem on the panel's finished screen: it m
 Map data: © OpenStreetMap contributors (ODbL), OpenFreeMap and OpenMapTiles,
 ESA WorldCover (CC BY 4.0), Copernicus DEM, USGS 3DEP and MRDS, NASA POWER, and
 the Köppen-Geiger maps of Beck et al. (CC BY 4.0). The full credits are in the
-panel and in the README. Code under the MIT licence. Built with AI assistance.
+panel and in the README. National elevation comes from GSI Japan and AHN /
+Rijkswaterstaat via PDOK. Measured sea-floor data comes from NOAA NCEI and
+EMODnet. Code under the GPL-3.0 licence. Built with AI assistance.
 
 Source code: https://github.com/Aelerity/WorldEngine
 

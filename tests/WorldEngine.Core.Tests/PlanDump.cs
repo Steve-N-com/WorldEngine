@@ -26,15 +26,42 @@ namespace WorldEngine.Core.Tests
         public static async Task<int> RunCache(string latitude, string longitude, string cache)
         {
             var request = new ImportRequest(double.Parse(latitude, CultureInfo.InvariantCulture), double.Parse(longitude, CultureInfo.InvariantCulture),
-                new[] { Layer.Terrain, Layer.Water, Layer.Roads }, 14336d)
+                new[] { Layer.Terrain, Layer.Water, Layer.Roads }, 14336d, double.Parse(Environment.GetEnvironmentVariable("WORLDENGINE_SCALE") ?? "1", CultureInfo.InvariantCulture))
             {
                 RoadCatalogue = RoadsLayerTests.FixtureCatalogue(),
                 RoadRetryPause = TimeSpan.Zero,
                 Log = line => { if (line.StartsWith("plan ", StringComparison.Ordinal)) Console.WriteLine(line); }
             };
+            if (Environment.GetEnvironmentVariable("WORLDENGINE_GREP") != null) request.DetailLevel = DetailLevel.Everything;
+            // WORLDENGINE_PARKING: the parking lot trial as parking=all plans it, with its notes printed (2026-12-06, drawn aisles).
+            bool parkingTrial = Environment.GetEnvironmentVariable("WORLDENGINE_PARKING") != null;
+            if (parkingTrial) { ParkingAreas.Enabled = true; ParkingAreas.BuildAll = true; request.DetailLevel = DetailLevel.Everything; }
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            ImportResult result = await ImportPlanner.PlanAsync(request, new RecordedSourceData(cache), null, CancellationToken.None);
+            ImportResult result = await ImportPlanner.PlanAsync(request, new RecordedSourceData(cache, Environment.GetEnvironmentVariable("WORLDENGINE_PARKING") != null), null, CancellationToken.None);
             RoadsPlan plan = result.Plan.Roads ?? throw new Exception("roads not planned");
+            if (parkingTrial)
+            {
+                foreach (string note in result.Report.Layers.Single(l => l.Layer == Layer.Roads).Notes.Where(n => n.StartsWith("Parking", StringComparison.Ordinal))) Console.WriteLine(note);
+                if (Environment.GetEnvironmentVariable("WORLDENGINE_PARKING") is string folder && System.IO.Directory.Exists(folder) && ParkingAreas.Latest != null)
+                {
+                    string G(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+                    var lots = new StringBuilder();
+                    foreach (ParkingArea a in ParkingAreas.Latest.Areas)
+                        lots.Append(a.WayId).Append('\t').Append(a.DrawnAisles ? "drawn" : a.Layout.Aisles.Any(x => x.Mapped) ? "mapped" : "none").Append('\t').Append(a.Layout.Stalls.Count).Append('\t')
+                            .Append(string.Join(" ", a.Layout.Outline.Select(q => G(q.X) + "," + G(q.Z)))).Append('\t')
+                            .Append(string.Join(" ", a.Layout.Stalls.Select(q => G(q.Centre.X) + "," + G(q.Centre.Z) + "," + q.HeadingX.ToString("0.#####", CultureInfo.InvariantCulture) + "," + q.HeadingZ.ToString("0.#####", CultureInfo.InvariantCulture)))).Append('\n');
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "lots.tsv"), lots.ToString());
+                    var roadsOut = new StringBuilder();
+                    foreach (RoadSubmission r in plan.Submissions)
+                        roadsOut.Append(r.PieceId).Append('\t').Append(r.PrefabId).Append('\t').Append(r.Level).Append('\t').Append(G(r.Start.X)).Append(',').Append(G(r.Start.Z)).Append(' ')
+                            .Append(G(r.Control1.X)).Append(',').Append(G(r.Control1.Z)).Append(' ').Append(G(r.Control2.X)).Append(',').Append(G(r.Control2.Z)).Append(' ').Append(G(r.End.X)).Append(',').Append(G(r.End.Z)).Append('\n');
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "roads.tsv"), roadsOut.ToString());
+                }
+            }
+            // WORLDENGINE_GREP: also print the road report entries holding this text (2026-12-04, hairpins).
+            if (Environment.GetEnvironmentVariable("WORLDENGINE_GREP") is string grep && grep.Length != 0)
+                foreach (ReportEntry e in result.Report.Layers.Single(l => l.Layer == Layer.Roads).Entries)
+                    if ((e.Feature + " " + e.Reason).IndexOf(grep, StringComparison.OrdinalIgnoreCase) >= 0) Console.WriteLine(e.Outcome + " " + e.Feature + ": " + e.Reason);
             string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
             var sb = new StringBuilder();
             foreach (RoadSubmission s in plan.Submissions)

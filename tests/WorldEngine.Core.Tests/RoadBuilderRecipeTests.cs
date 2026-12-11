@@ -299,7 +299,7 @@ namespace WorldEngine.Core.Tests
             Check(pieces.Length > 0 && pieces.All(s => s.Level == 0 || (s.Level > 0 ? types[s.PrefabId].SupportsElevated : types[s.PrefabId].SupportsTunnel)),
                 "the plan uses custom types only at supported levels");
             Check(plan.Submissions.GroupBy(s => s.PieceId).Where(g => g.Any(SurfaceStreets.IsBlock)).All(g => g.Select(s => s.PrefabId).Distinct().Count() == 1),
-                "the plan uses one type per street block");
+                "the plan uses one type per street block: " + string.Join("; ", plan.Submissions.GroupBy(s => s.PieceId).Where(g => g.Any(SurfaceStreets.IsBlock) && g.Select(s => s.PrefabId).Distinct().Count() > 1).Take(4).Select(g => g.Key + " [" + string.Join(", ", g.Select(s => s.SourceId + "=" + s.PrefabId)) + "]")));
             var alternatives = plan.AlternativesFor(pieces).Next();
             var originals = alternatives.Select(a => a.Original).ToHashSet();
             Check(alternatives.Count == pieces.Length && alternatives.All(a => !types[a.Course.PrefabId].IsRoadBuilder),

@@ -20,14 +20,16 @@ namespace WorldEngine.Core.Trees
         private readonly int _zoom, _n;
         private readonly double _half, _cell;
         private readonly TreeOrigin?[] _cells;
+        private readonly BuildingFootprints? _buildings;
         private readonly List<double>[] _rows;
         private readonly HashSet<ulong> _parks = new HashSet<ulong>(), _orchards = new HashSet<ulong>();
 
-        public VectorTileGreenery(MapCoordinateContext context, int zoom, int resolution)
+        public VectorTileGreenery(MapCoordinateContext context, int zoom, int resolution, BuildingFootprints? buildings = null)
         {
             _context = context ?? throw new ArgumentNullException(nameof(context));
             if (resolution < 1) throw new ArgumentOutOfRangeException(nameof(resolution));
             _zoom = zoom;
+            _buildings = zoom == 14 ? buildings : null;
             _n = resolution;
             _half = context.GeometryProfile.Cs2WidthMeters / 2d;
             _cell = context.GeometryProfile.Cs2WidthMeters / resolution;
@@ -88,14 +90,17 @@ namespace WorldEngine.Core.Trees
                 else if (field == 4) values.Add(VectorTileWater.ReadValue(b, i, i + length));
                 i += length;
             }
-            if (name != "landcover") return;
-            foreach (KeyValuePair<int, int> feature in features) ReadFeature(b, feature.Key, feature.Value, keys, values, extent, tx, ty);
+            bool buildingLayer = name == "building" && _buildings != null;
+            if (name != "landcover" && !buildingLayer) return;
+            foreach (KeyValuePair<int, int> feature in features)
+                ReadFeature(b, feature.Key, feature.Value, keys, values, extent, tx, ty, buildingLayer);
         }
 
-        private void ReadFeature(byte[] b, int start, int end, List<string> keys, List<string> values, uint extent, int tx, int ty)
+        private void ReadFeature(byte[] b, int start, int end, List<string> keys, List<string> values, uint extent, int tx, int ty, bool buildingLayer)
         {
             string? subclass = null;
             ulong? id = null;
+            ulong geometryType = 0;
             int geometryStart = -1, geometryEnd = -1;
             int i = start;
             while (i < end)
@@ -103,6 +108,7 @@ namespace WorldEngine.Core.Trees
                 ulong key = VectorTileWater.Varint(b, ref i);
                 int field = (int)(key >> 3), wire = (int)(key & 7);
                 if (field == 1 && wire == 0) { id = VectorTileWater.Varint(b, ref i); continue; }
+                if (field == 3 && wire == 0) { geometryType = VectorTileWater.Varint(b, ref i); continue; }
                 if (wire != 2) { VectorTileWater.Skip(b, ref i, wire); continue; }
                 int length = checked((int)VectorTileWater.Varint(b, ref i)), stop = i + length;
                 if (field == 2)
@@ -116,11 +122,8 @@ namespace WorldEngine.Core.Trees
                 else if (field == 4) { geometryStart = i; geometryEnd = stop; }
                 i = stop;
             }
-            TreeOrigin origin;
-            if (subclass == "park") origin = TreeOrigin.Park;
-            else if (subclass == "orchard") origin = TreeOrigin.Orchard;
-            else return;
-            if (geometryStart < 0) return;
+            TreeOrigin origin = subclass == "orchard" ? TreeOrigin.Orchard : TreeOrigin.Park;
+            if (geometryStart < 0 || (buildingLayer ? geometryType != 3 : subclass != "park" && subclass != "orchard")) return;
 
             var commands = new List<uint>();
             i = geometryStart;
@@ -131,6 +134,11 @@ namespace WorldEngine.Core.Trees
                 var ring = new List<Cs2HorizontalCoordinate>(path.Count);
                 foreach (KeyValuePair<int, int> p in path) ring.Add(ToCs2(tx + p.Key / (double)extent, ty + p.Value / (double)extent));
                 rings.Add(ring);
+            }
+            if (buildingLayer)
+            {
+                _buildings!.Add(rings);
+                return;
             }
             if (Fill(rings, origin) && id.HasValue) (origin == TreeOrigin.Park ? _parks : _orchards).Add(id.Value);
         }

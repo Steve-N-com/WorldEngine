@@ -63,6 +63,9 @@ namespace WorldEngine.Core.Panel
         public const string ForceInvalidShape = "Force roads the game calls an invalid shape";
         public const string RecheckBuiltRoads = "Check the built roads";
         public const string DiagnosticTables = "Write the diagnostic tables";
+        public const string ParkingLots = "Parking lots (trial)";
+        public const string MappedGroundPaint = "Mapped rock, scree and tidal flats";
+        public const string RealSeaFloor = "Real sea floor";
         /// <summary>Under Advanced, Roads; shown only while Road Builder is installed (ticket #88).</summary>
         public const string UseRoadBuilder = "Use Road Builder roads (more accurate; the map then needs Road Builder and World Engine to load)";
         /// <summary>The player sees "Generate"; the code and the glossary say Import (spec #82).</summary>
@@ -105,6 +108,9 @@ namespace WorldEngine.Core.Panel
         public const string ForceInvalidShapeTooltip = "Builds roads the game calls an invalid shape anyway, so the network stays whole; they are counted as rough. Off leaves them out.";
         public const string RecheckBuiltRoadsTooltip = "After building, checks every built road piece under the rules of a city and reports how many the game would refuse to change. Off skips the check and saves time.";
         public const string DiagnosticTablesTooltip = "Writes large tables of the built roads, placement flags and road warnings to the reports folder. Only for finding faults.";
+        public const string MappedGroundPaintTooltip = "Adds mapped rock, scree and tidal flats to Ground paint. Turn off to use the general land cover for these surfaces.";
+        public const string RealSeaFloorTooltip = "Uses measured sea depths where available. Turn off to use an approximate sea floor.";
+        public const string ParkingLotsTooltip = "Paves mapped surface car parks and lays out parking spaces that cars can use, with drive aisles where none are mapped. Still a trial: some aisles overlap their spaces.";
         public const string GoToTooltip = "Moves the camera to a street of the generated map, a landmark inside it (found by the place search), or a latitude and longitude.";
         public const string GoTooltip = "Moves the camera to the street, landmark or coordinates typed above.";
 
@@ -120,8 +126,10 @@ namespace WorldEngine.Core.Panel
             Layer.Trees => "Trees in the real tree cover, parks and orchards.",
             Layer.Ground => "Ground paint: fields, sand, bare rock, dry grass and forest floor.",
             Layer.Roundabouts => "The game's roundabouts on small roundabouts; larger rings stay one-way roads. Needs Roads.",
-            Layer.Rail => "Surface railway and tram tracks. No stations, stops or subway.",
+            Layer.Rail => "Surface railway and tram tracks.",
+            Layer.TransitStops => "Mapped stops on imported roads and tram tracks. Draw your own lines after the Import.",
             Layer.NaturalResources => "Fertile land, forest, ore, oil and groundwater, approximated from real data.",
+            Layer.Fences => "Mapped fences and hedges outside built-up blocks.",
             Layer.Paths => "Footpaths, cycle paths, pedestrian streets and steps, joined to the roads.",
             Layer.OutsideConnections => "The game's outside connections where a main road or railway leaves the map.",
             Layer.RoadUpgrades => "Bike lanes, wide sidewalks, street trees, medians and lighting where they are mapped. Needs Roads.",
@@ -133,10 +141,13 @@ namespace WorldEngine.Core.Panel
         {
             "Climate normals: NASA Langley Research Center POWER (power.larc.nasa.gov).",
             "Roads, paths, rail, road names, mapped street trees and place search: © OpenStreetMap contributors, ODbL (openstreetmap.org/copyright). Downloaded from public Overpass API servers; search by Nominatim.",
-            "Water, land use, parks and orchards, and roads when the OpenStreetMap road servers are unavailable: OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors (ODbL).",
+            "Water, land use, parks and orchards, building footprints, and roads when the OpenStreetMap road servers are unavailable: OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors (ODbL).",
             "Tree cover, ground paint and fertile land: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium. CC BY 4.0.",
             "Climate zones: Köppen-Geiger map 1991-2020 (0.1 degree) from Beck, H. E. et al., High-resolution (1 km) Köppen-Geiger maps for 1901-2099 based on constrained CMIP6 projections, Scientific Data 10, 724 (2023). CC BY 4.0; converted to run-length rows.",
             "Elevation in the United States: USGS 3D Elevation Program (3DEP), public domain.",
+            "US sea-floor preview: " + Providers.Bathymetry.RegionalBathymetry.NoaaCredit + ", public domain.",
+            "European sea-floor preview: " + Providers.Bathymetry.RegionalBathymetry.EmodnetCredit
+                + ". EMODnet created the EU-owned DTM (emodnet.ec.europa.eu), CC BY 4.0, doi:10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1. Adapted to the map's ocean mask and height range.",
             "Ore and oil deposits in the United States: U.S. Geological Survey, Mineral Resources Data System (MRDS), public domain.",
             "Elevation elsewhere and around the map: Copernicus DEM GLO-30 and GLO-90, produced using Copernicus WorldDEM-30 and WorldDEM-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.",
         };
@@ -181,8 +192,10 @@ namespace WorldEngine.Core.Panel
             Layer.Ground => "Ground paint",
             Layer.Roundabouts => "Roundabouts",
             Layer.Rail => "Rail",
+            Layer.TransitStops => "Transit stops",
             Layer.NaturalResources => "Natural resources",
             Layer.Paths => "Paths",
+            Layer.Fences => "Fences and hedges",
             Layer.OutsideConnections => "Outside connections",
             Layer.RoadUpgrades => "Road upgrades",
             _ => "Climate",
@@ -553,9 +566,12 @@ namespace WorldEngine.Core.Panel
             ImportStep.OutsideConnections => "Checking the outside connections",
             ImportStep.RoadUpgrades => "Adding bike lanes, street trees and medians",
             ImportStep.RoadNames => "Naming the streets",
+            ImportStep.TransitStops => "Placing mapped transit stops",
+            ImportStep.Fences => "Placing fences and hedges",
             ImportStep.Trees => "Planting trees",
             ImportStep.NaturalResources => "Placing natural resources",
             ImportStep.Climate => "Setting the climate",
+            ImportStep.Parking => "Building parking lots",
             ImportStep.WaterCheck => "Checking the lakes and rivers hold water",
             _ => "Checking the built roads",
         };
@@ -571,6 +587,10 @@ namespace WorldEngine.Core.Panel
         /// <summary>The small bar's label with the time left once there is a number: "name, step N of M, about 14 minutes left".</summary>
         public static string MiniBarLine(int number, int count, ImportStep step, double? secondsLeft) =>
             MiniBarLine(number, count, step) + (secondsLeft == null ? string.Empty : ", " + About(secondsLeft.Value) + " left");
+
+        public static string ParkingProgress(int finished, int total) =>
+            StepName(ImportStep.Parking) + ": " + finished.ToString("N0", CultureInfo.InvariantCulture)
+            + " of " + total.ToString("N0", CultureInfo.InvariantCulture);
 
         public static string ElapsedLine(TimeSpan elapsed) => "Time elapsed: " + Clock(elapsed);
 
@@ -598,7 +618,8 @@ namespace WorldEngine.Core.Panel
 
         /// <summary>A Layer that could not be planned or failed on the map, named while the rest of the Import carries on.</summary>
         public static string ProblemLine(LayerProblem problem) =>
-            LayerLabel(problem.Layer) + (problem.WhilePlanning ? " could not be planned: " : " could not be placed on the map: ")
+            LayerLabel(problem.Layer) + (problem.Partial ? " were skipped in part of the map: "
+                : problem.WhilePlanning ? " could not be planned: " : " could not be placed on the map: ")
             + problem.Reason.Trim().TrimEnd('.') + ". The rest carries on.";
 
         /// <summary>A latitude or longitude as the Go to targets and the camera line show it.</summary>

@@ -14,7 +14,7 @@ namespace WorldEngine.Core.Tests
             // (20, 12, 2, 1) since doubled roads are made one (2026-12-03): one hump fewer, one reversal more, on the roads made one.
             ["honolulu"] = (20, 13, 2, 1),
             ["honolulu-city"] = (155, 253, 18, 31),
-            ["san-francisco"] = (157, 357, 20, 15), // 2026-12-02: parting overlapping roads after grading (RoadSpread) adds one hump and two highway humps to (157, 356, 20, 13)
+            ["san-francisco"] = (163, 357, 20, 15), // 2026-12-04: tight bends eased and built instead of left out as gaps add six reversals on those pieces to (157, 357, 20, 15); 2026-12-02: parting overlapping roads after grading (RoadSpread) adds one hump and two highway humps to (157, 356, 20, 13)
             ["new-york"] = (124, 182, 42, 10),
             ["chongqing"] = (637, 1250, 105, 83),
             ["davis"] = (1, 8, 0, 0),
@@ -22,7 +22,8 @@ namespace WorldEngine.Core.Tests
             // 598 -> 600 reversals (2026-11-30): banks at the sea now rise from the waterline by distance
             // (SeaShaping.CliffRamp), which moves the ground under a few shore roads. Humps and highways unchanged.
             // 600 -> 605 reversals (2026-12-02): parting overlapping roads (RoadSpread); humps fell from 917 to 897.
-            ["monaco"] = (606, 917, 10, 13) // 2026-12-03: (606, 892, 9, 10) since doubled roads are made one: 25 humps fewer, one reversal more
+            // 606 -> 647 reversals (2026-12-04): 180 tight bends that were left out as gaps are eased and built (203 -> 23 left out); the reversals are on those pieces.
+            ["monaco"] = (647, 917, 10, 13) // 2026-12-03: (606, 892, 9, 10) since doubled roads are made one: 25 humps fewer, one reversal more
         };
 
         private static readonly Dictionary<string, (int Wet, int HighwayWet)> WetLimits = new()

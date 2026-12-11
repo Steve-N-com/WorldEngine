@@ -7,14 +7,15 @@ using System.IO.Compression;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using WorldEngine.Core.Ground;
 using WorldEngine.Core.Import;
 
 namespace WorldEngine.Core.Tests
 {
     /// <summary>
     /// Diagnostic (ticket #97): plans a recorded place's ground paint and writes pictures of the
-    /// planned splatmap (whole map and a full-resolution crop) in the default slot colours, with the
-    /// blockiness measures and the time of the Ground step. Run with: ground-pictures place folder.
+    /// planned splatmap (whole map and a full-resolution crop) in colours representing the paint slots,
+    /// with blockiness measures and the Ground step time. Run with: ground-pictures place folder [--mapped-ground].
     /// </summary>
     internal static class GroundPictures
     {
@@ -28,14 +29,17 @@ namespace WorldEngine.Core.Tests
             new double[] { 226, 208, 160 }  // 4 sand
         };
 
-        public static async Task<int> Run(string name, string folder)
+        private static readonly double[] Gravel = { 161, 156, 147 };
+
+        public static async Task<int> Run(string name, string folder, bool previewMappedGroundPaint = false)
         {
-            TestPlace place = new[] { TestPlaces.Davis, TestPlaces.SanFrancisco, TestPlaces.Innsbruck, TestPlaces.Amsterdam, TestPlaces.MountHoreb, TestPlaces.Yosemite, TestPlaces.Monaco }
+            TestPlace place = new[] { TestPlaces.Davis, TestPlaces.SanFrancisco, TestPlaces.Innsbruck, TestPlaces.Amsterdam, TestPlaces.MountHoreb, TestPlaces.Yosemite, TestPlaces.Monaco, TestPlaces.RioTidalFlats }
                 .Single(p => p.Name == name);
             ISourceData source = TestPlaces.OpenRecording(place) ?? throw new Exception("no recording of " + name);
             var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain, Layer.Water, Layer.Roads, Layer.Ground }, place.MapSizeMetres)
             {
-                RoadCatalogue = RailTests.FixtureCatalogue(), DetailLevel = DetailLevel.Everything, RoadRetryPause = TimeSpan.Zero
+                RoadCatalogue = RailTests.FixtureCatalogue(), DetailLevel = DetailLevel.Everything, RoadRetryPause = TimeSpan.Zero,
+                PreviewMappedGroundPaint = previewMappedGroundPaint
             };
             string groundTime = "plan Ground: ?";
             request.Log = line => { if (line.StartsWith("plan Ground", StringComparison.Ordinal)) groundTime = line; };
@@ -76,6 +80,7 @@ namespace WorldEngine.Core.Tests
 
             Console.WriteLine(name + ": " + Measures(ground) + "; " + groundTime + " (steps: "
                 + string.Join(", ", progress.GroundSteps().Select(s => s.Item1 + " " + s.Item2.ToString("0.0", CultureInfo.InvariantCulture))) + ")");
+            Console.WriteLine("  paint SHA-256: " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(ground.PackedTexels)));
             foreach (ReportEntry e in result.Report.Layers.Single(l => l.Layer == Layer.Ground).Entries) Console.WriteLine("  " + e.Outcome + " " + e.Feature + " [" + e.Count + "]: " + e.Reason);
             foreach (string note in result.Report.Layers.Single(l => l.Layer == Layer.Ground).Notes) Console.WriteLine("  note: " + note);
             return 0;
@@ -185,7 +190,7 @@ namespace WorldEngine.Core.Tests
             {
                 double w = ground.TexelWeight(slot, rowFromSouth, column) / 15d;
                 if (w <= 0) continue;
-                double[] c = SlotColours[slot - 1];
+                double[] c = slot == GroundPaintTable.DirtSlot && ground.TerrainSet == TerrainSet.Alpine ? Gravel : SlotColours[slot - 1];
                 r += (c[0] - r) * w; g += (c[1] - g) * w; b += (c[2] - b) * w;
             }
             return new[] { r, g, b };

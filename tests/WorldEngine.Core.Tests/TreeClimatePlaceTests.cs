@@ -135,15 +135,15 @@ namespace WorldEngine.Core.Tests
             TreesPlan trees = result.Plan.Trees ?? throw new Exception(place.Name + " has no tree plan: " + TreesPlaceTests.Reasons(result));
             LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Trees);
             string climate = report.Notes.FirstOrDefault(n => n.StartsWith("Climate: ")) ?? "";
-            string mixNote = report.Notes.FirstOrDefault(n => n.StartsWith("Species mix (tree cover and parks): ")) ?? "";
+            string mixNote = report.Notes.FirstOrDefault(n => n.StartsWith("Species mix: ")) ?? "";
             Console.WriteLine("  " + place.Name + (forceZone != null ? " (zone forced)" : "") + ": " + climate + "\n    " + mixNote);
             Check(climate.Contains("Köppen " + zone + " ") && climate.Contains(": " + group + ", " + region), place.Name + "'s report names its zone, group and region: " + climate);
             var mix = new Mix(trees, report);
-            Check(mixNote.StartsWith("Species mix (tree cover and parks): " + mix.Top + " "), place.Name + "'s report names the mix, leading species first: " + mixNote);
+            Check(mixNote.StartsWith("Species mix: " + mix.Top + " "), place.Name + "'s report names the mix, leading species first: " + mixNote);
             return mix;
         }
 
-        /// <summary>Each species' share of a plan's tree-cover and park trees (orchards always grow fruit), counted with the base game's list.</summary>
+        /// <summary>Each species' share of the plan's trees outside orchards, counted with the base game's list.</summary>
         private sealed class Mix
         {
             private readonly double[] _shares;

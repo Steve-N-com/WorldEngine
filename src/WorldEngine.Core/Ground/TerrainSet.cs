@@ -36,7 +36,8 @@ namespace WorldEngine.Core.Ground
             switch (zone.Group)
             {
                 case ClimateGroup.Tropical: return TerrainSet.Tropical;
-                case ClimateGroup.Arid: return TerrainSet.Arid;
+                case ClimateGroup.Arid:
+                case ClimateGroup.ColdSteppe: return TerrainSet.Arid;
                 case ClimateGroup.BorealAlpine:
                 case ClimateGroup.Polar: return TerrainSet.Alpine;
                 default: return TerrainSet.Temperate;
@@ -75,6 +76,7 @@ namespace WorldEngine.Core.Ground
         public static TerrainSet For(TreeClimate zone, double latitudeDegrees, double longitudeDegrees, double medianHeightMetres, double reliefMetres)
         {
             if (zone == null) throw new ArgumentNullException(nameof(zone));
+            if (zone.MildDryCoast) return TerrainSet.Temperate;
             if (zone.Group == ClimateGroup.Mediterranean && AroundTheMediterranean(latitudeDegrees, longitudeDegrees)) return TerrainSet.Mediterranean;
             return For(zone, medianHeightMetres, reliefMetres);
         }

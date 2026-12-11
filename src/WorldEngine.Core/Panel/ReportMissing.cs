@@ -43,6 +43,10 @@ namespace WorldEngine.Core.Panel
             "no road type in the game fits",
             "no piece of it could be planned",
             "the tunnel was not built",
+            "no compatible built road curb",
+            "no compatible built tram platform",
+            "no compatible vanilla passenger stop prefab",
+            "ambiguous match between built curbs or platforms",
         };
 
         /// <summary>

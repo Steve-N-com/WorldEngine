@@ -75,6 +75,17 @@ namespace WorldEngine.Core.Water
         public const double MinimumCreekLength = 1000d;  // named streams this long inside the map get water
         /// <summary>A river or canal network whose water can leave nowhere stays dry, as a creek's does (Victoria's Saint Louis River ended above the town and ran over Freedom Square).</summary>
         public static bool RiversNeedOutlet = true;
+
+        /// <summary>
+        /// The fall and the fall per metre from which a stream is a torrent. Taeschbach falls 0.25 per metre,
+        /// the streams of the Lauterbrunnen valley that flooded it 0.17 to 0.80, Makawea Stream at Hanalei 0.43;
+        /// Honolulu's valley streams, which hold their water, under 0.10.
+        /// </summary>
+        public const double TorrentFallMetres = 100d;
+        public const double TorrentGradient = 0.15d;
+
+        public static bool SteepAsATorrent(double fallMetres, double lengthMetres) =>
+            fallMetres >= TorrentFallMetres && fallMetres >= TorrentGradient * lengthMetres;
         private const double CreekSourceSpacing = 600d;  // steep creeks drain between sources faster than rivers
         private const double ValleySearch = 24d;         // metres either side of a creek's mapped line to find the valley floor
         // Ticket-116: a creek point moves to lower ground only this much lower than its mapped line (twice the
@@ -115,7 +126,8 @@ namespace WorldEngine.Core.Water
             private readonly List<InlandBody> _bodies = new List<InlandBody>();
             private readonly List<ReportEntry> _report = new List<ReportEntry>();
             private readonly List<ReportEntry> _skipped = new List<ReportEntry>();
-            private readonly List<List<Cs2HorizontalCoordinate>> _streamLines = new List<List<Cs2HorizontalCoordinate>>();
+            private readonly List<(List<Cs2HorizontalCoordinate> Points, ReportEntry Report)> _streamLines =
+                new List<(List<Cs2HorizontalCoordinate>, ReportEntry)>();
 
             public Planner(TerrainGrid grid, WaterMap map, bool[] sea, bool hasSea, MapCoordinateContext context)
             {
@@ -137,7 +149,8 @@ namespace WorldEngine.Core.Water
             public InlandResult Run()
             {
                 // Lines first: which river areas have a mapped course decides what is a lake.
-                List<Chain> channels = new List<Chain>(), streams = new List<Chain>();
+                var channels = new List<Chain>();
+                var streams = new List<(Chain Chain, ReportEntry Report)>();
                 SortLines(channels, streams);
                 var runs = new List<Run>();
                 foreach (Chain chain in channels.OrderByDescending(c => c.Points.Count))
@@ -164,11 +177,10 @@ namespace WorldEngine.Core.Water
                 // Channels follow the ground as it was before lake beds were cut into it.
                 _ground = (float[])_h.Clone();
                 CarveLakes(out List<List<int>> lakeCells, out float[] inside);
-                List<Run> dropped = PlanRivers(runs);
-                foreach (Run run in dropped) CarveStream(run.Points);
-                foreach (Chain stream in streams)
+                foreach (var (run, report) in PlanRivers(runs)) CarveStream(run.Points, report);
+                foreach (var (stream, report) in streams)
                     foreach (List<Cs2HorizontalCoordinate> points in Runs(stream.Points))
-                        CarveStream(points);
+                        CarveStream(points, report);
                 PlaceLakeSources(lakeCells, inside);
                 FinishSources();
 
@@ -227,7 +239,7 @@ namespace WorldEngine.Core.Water
 
             // ---- Lines --------------------------------------------------------------------
 
-            private void SortLines(List<Chain> channels, List<Chain> streams)
+            private void SortLines(List<Chain> channels, List<(Chain Chain, ReportEntry Report)> streams)
             {
                 var groups = new Dictionary<string, List<WaterLine>>();
                 int smallLines = 0;
@@ -269,11 +281,12 @@ namespace WorldEngine.Core.Water
                                     channels.Add(chain);
                                     break;
                                 }
-                                streams.Add(chain);
-                                _report.Add(new ReportEntry(Outcome.Approximated, Label(chain),
+                                var report = new ReportEntry(Outcome.Approximated, Label(chain),
                                     "carved as a dry channel " + StreamDepth.ToString("0.#", CultureInfo.InvariantCulture)
                                     + " m deep; CS2 water cannot hold a stream this small (only named creeks at least "
-                                    + MinimumCreekLength.ToString("0", CultureInfo.InvariantCulture) + " m long and streams joining two water areas get water)"));
+                                    + MinimumCreekLength.ToString("0", CultureInfo.InvariantCulture) + " m long and streams joining two water areas get water)");
+                                streams.Add((chain, report));
+                                _report.Add(report);
                                 break;
                             case "small":
                                 smallLines++;
@@ -740,9 +753,9 @@ namespace WorldEngine.Core.Water
             // ---- Rivers and canals ------------------------------------------------------------
 
             /// <summary>Levels the network, carves the channels and places sources; returns the runs too short to hold water.</summary>
-            private List<Run> PlanRivers(List<Run> runs)
+            private List<(Run Run, ReportEntry Report)> PlanRivers(List<Run> runs)
             {
-                var dropped = new List<Run>();
+                var dropped = new List<(Run, ReportEntry)>();
                 if (runs.Count == 0) return dropped;
                 var nodes = new Dictionary<long, int>();
                 List<Node> network = BuildNetwork(runs, nodes);
@@ -759,11 +772,24 @@ namespace WorldEngine.Core.Water
                     Node first = network[nodes[NodeKey(points[0])]];
                     if (first.Dropped)
                     {
-                        dropped.Add(run);
-                        _report.Add(new ReportEntry(Outcome.Approximated, Label(run.Chain), first.NoOutlet
+                        var report = new ReportEntry(Outcome.Approximated, Label(run.Chain), first.NoOutlet
                             ? "it reaches no sea, lake, river or map edge where its water could leave (it ends on land or in a culvert), and CS2 water would fill its end and spread over the ground below: carved as a dry channel"
                             : "its waterways in the map add up to less than "
-                                + MinimumNetworkLength.ToString("0", CultureInfo.InvariantCulture) + " m, too short to hold CS2 water: carved as a dry channel"));
+                                + MinimumNetworkLength.ToString("0", CultureInfo.InvariantCulture) + " m, too short to hold CS2 water: carved as a dry channel");
+                        dropped.Add((run, report));
+                        _report.Add(report);
+                        continue;
+                    }
+                    // A stream too steep for CS2 water: held in level steps, it stands many metres deep on the slope and
+                    // spills into the valley (Taesch; Lauterbrunnen's falls; Makawea Stream at Hanalei).
+                    if (run.Chain.Creek && SteepAsATorrent(
+                        Math.Abs(first.Level - network[nodes[NodeKey(points[points.Count - 1])]].Level),
+                        Enumerable.Range(1, points.Count - 1).Sum(i => Distance(points[i - 1], points[i]))))
+                    {
+                        var report = new ReportEntry(Outcome.Approximated, Label(run.Chain),
+                            "a mountain torrent: CS2 water cannot run down a slope this steep, it pools on the way and floods the valley below: carved as a dry channel");
+                        dropped.Add((run, report));
+                        _report.Add(report);
                         continue;
                     }
                     // Water runs from the higher end, as the network says.
@@ -1121,9 +1147,9 @@ namespace WorldEngine.Core.Water
             // ---- Streams ------------------------------------------------------------------
 
             /// <summary>A shallow dry channel along the line, a flat bottom and gentle sides, never raising the ground.</summary>
-            private void CarveStream(List<Cs2HorizontalCoordinate> points)
+            private void CarveStream(List<Cs2HorizontalCoordinate> points, ReportEntry report)
             {
-                _streamLines.Add(new List<Cs2HorizontalCoordinate>(points));
+                _streamLines.Add((new List<Cs2HorizontalCoordinate>(points), report));
                 var raw = new float[points.Count];
                 for (int i = 0; i < points.Count; i++) raw[i] = HeightAt(points[i].X, points[i].Z);
                 var scratch = new List<float>(2 * ProfileWindow + 1);
@@ -1372,8 +1398,9 @@ namespace WorldEngine.Core.Water
         /// <summary>Planned water surface per water-map cell in real metres; NaN where no water is planned.</summary>
         public float[] SeedSurfaces { get; set; } = new float[0];
 
-        /// <summary>The lines carved as shallow dry stream channels (each a run of points along a stream).</summary>
-        public List<List<Cs2HorizontalCoordinate>> StreamLines { get; set; } = new List<List<Cs2HorizontalCoordinate>>();
+        /// <summary>Each carved dry channel and the Import report entry that explains the decision.</summary>
+        public List<(List<Cs2HorizontalCoordinate> Points, ReportEntry Report)> StreamLines { get; set; } =
+            new List<(List<Cs2HorizontalCoordinate>, ReportEntry)>();
 
         /// <summary>The sea the terrain was carved for, finer than the water map; null when there is no sea or no fine water data.</summary>
         public CoastMask? FineSea { get; set; }

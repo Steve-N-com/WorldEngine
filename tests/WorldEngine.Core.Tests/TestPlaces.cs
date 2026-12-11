@@ -41,7 +41,7 @@ namespace WorldEngine.Core.Tests
         public static readonly TestPlace MountHoreb = new TestPlace("mount-horeb", 43.01889, -89.72286, 14336d, Layer.Terrain, Layer.Water, Layer.Roads, Layer.Trees) { RecordedScales = new[] { 1d } };
         public static readonly TestPlace Yosemite = new TestPlace("yosemite", 37.743769, -119.532378, 14336d, Layer.Terrain, Layer.Water, Layer.Roads, Layer.Trees) { RecordedScales = new[] { 1d } };
         /// <summary>Steep coast (ticket #75); recorded at 1:1 only.</summary>
-        public static readonly TestPlace Monaco = new TestPlace("monaco", 43.732349, 7.427683, 14336d, Layer.Terrain, Layer.Water, Layer.Roads) { RecordedScales = new[] { 1d } };
+        public static readonly TestPlace Monaco = new TestPlace("monaco", 43.732349, 7.427683, 14336d, Layer.Terrain, Layer.Water, Layer.Roads, Layer.Paths, Layer.Trees, Layer.Ground) { RecordedScales = new[] { 1d } };
         /// <summary>The Elk Grove Boulevard / Black Swan Drive roundabout at its centre (issue #71); roads and water only, 1:1.</summary>
         public static readonly TestPlace ElkGrove = new TestPlace("elk-grove", 38.409089, -121.348848, 4096d, Layer.Roads, Layer.Water) { RecordedScales = new[] { 1d } };
         /// <summary>H-1 (Lunalilo Freeway) in its cutting under Pali Highway / School Street, exit 21B (the owner, 2026-11-14); terrain, water and roads, 1:1.</summary>
@@ -53,9 +53,11 @@ namespace WorldEngine.Core.Tests
         public static readonly TestPlace Atlanta = new TestPlace("atlanta", 33.754466, -84.389815, 14336d, Layer.Terrain, Layer.Water, Layer.Roads) { RecordedScales = new[] { 1d } };
         /// <summary>Honolulu at the game's 14336 m, as the owner imports it (McCully Street bridge over the Ala Wai Canal, ticket-128); not recorded, planned from --cache.</summary>
         public static readonly TestPlace HonoluluCity = new TestPlace("honolulu-city", 21.304547, -157.855676, 14336d, Layer.Terrain, Layer.Water, Layer.Roads) { RecordedScales = new[] { 1d } };
-        public static readonly TestPlace NewYork = new TestPlace("new-york", 40.7484, -73.9857, 14336d, Layer.Terrain, Layer.Water, Layer.Roads) { RecordedScales = new[] { 1d } };
-        public static readonly TestPlace Chongqing = new TestPlace("chongqing", 29.563, 106.5516, 14336d, Layer.Terrain, Layer.Water, Layer.Roads) { RecordedScales = new[] { 1d } };
+        public static readonly TestPlace NewYork = new TestPlace("new-york", 40.7484, -73.9857, 14336d, Layer.Terrain, Layer.Water, Layer.Roads, Layer.Paths, Layer.Trees, Layer.Ground) { RecordedScales = new[] { 1d } };
+        public static readonly TestPlace Chongqing = new TestPlace("chongqing", 29.563, 106.5516, 14336d, Layer.Terrain, Layer.Water, Layer.Roads, Layer.Paths, Layer.Trees, Layer.Ground) { RecordedScales = new[] { 1d } };
         public static readonly TestPlace Sacramento = new TestPlace("sacramento", 38.5816, -121.4944, 14336d, Layer.Climate) { RecordedScales = new[] { 1d } };
+        /// <summary>Guanabara Bay around the mapped tidal flats near Ilha do Fundão (issue #103).</summary>
+        public static readonly TestPlace RioTidalFlats = new TestPlace("rio-tidal-flats", -22.8673, -43.2202, 6000d, Layer.Terrain, Layer.Water, Layer.Ground) { RecordedScales = new[] { 1d } };
         internal static readonly TestPlace[] All = { Davis, SanFrancisco, Innsbruck, Amsterdam, MountHoreb, Monaco, Yosemite, ElkGrove, Honolulu, Atlanta, HonoluluCity, NewYork };
 
         /// <summary>Scales a recording covers: 1:1, plus 200% for the scale tests.</summary>
@@ -76,6 +78,18 @@ namespace WorldEngine.Core.Tests
         }
 
         public static string RecordingFolder(TestPlace place, string? layer = null) => Path.Combine(RecordingsRoot, place.Name, layer ?? string.Empty);
+
+        public static string CanopyRecordingFolder(TestPlace place)
+        {
+            string? root = Environment.GetEnvironmentVariable("WORLDENGINE_CANOPY_RECORDINGS");
+            return Path.Combine(string.IsNullOrWhiteSpace(root) ? RecordingsRoot : root, place.Name, "canopy");
+        }
+
+        public static string SurfaceWaterRecordingFolder(TestPlace place)
+        {
+            string? root = Environment.GetEnvironmentVariable("WORLDENGINE_SURFACE_WATER_RECORDINGS");
+            return Path.Combine(string.IsNullOrWhiteSpace(root) ? RecordingsRoot : root, place.Name, "surface-water");
+        }
 
         internal static ISourceData? OpenHonoluluCityReplay()
         {
@@ -102,7 +116,8 @@ namespace WorldEngine.Core.Tests
                 return null;
             }
             PlaceSuites.Ran(name, 0);
-            return new RecordedSourceData(folder);
+            // Recorded bounds can differ from the rebuilt request by less than a metre.
+            return new RecordedSourceData(folder, allowSameArea: true);
         }
 
         /// <summary>"davis RoadsLayerTests": a place-level suite is one test class for one place.</summary>
@@ -112,7 +127,7 @@ namespace WorldEngine.Core.Tests
         /// <summary>Console command: record &lt;place&gt; [climate]. Downloads the place's source data from the real services.</summary>
         public static async Task<int> Record(string name, bool climateOnly = false)
         {
-            IEnumerable<TestPlace> places = climateOnly ? All.Concat(new[] { Chongqing, Sacramento }) : All;
+            IEnumerable<TestPlace> places = All.Append(Chongqing).Append(climateOnly ? Sacramento : RioTidalFlats);
             TestPlace? place = places.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
             if (place == null)
             {

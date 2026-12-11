@@ -23,6 +23,7 @@ namespace WorldEngine.Core.Import
         // Downloads are cached per place for good: a second Import of the same place is offline.
         private const string CacheEpoch = "worldengine-roads/1";
         private const string Feature = "Roads";
+        private const string StreetLaneReason = "lanes from the rest of the street";
         // Tags that put a road above or below ground. Bridges and tunnels are remembered by level
         // before the topology is compiled; on the ways compiled these tags carry nothing more and are
         // dropped so they cannot split a road (bridge=no, layer=0, covered, location).
@@ -57,6 +58,8 @@ namespace WorldEngine.Core.Import
             progress?.Report("Roads: splitting roads at junctions");
             RoadSelection selection = RoadSelection.Select(dataset, request.DetailLevel, request.RoadClasses);
             IReadOnlyList<TransportWay> selected = selection.Included;
+            var streetLanes = FillStreetLanes(selected);
+            int? InferredLanes(TransportWay way) => streetLanes.TryGetValue(way.OsmWayId, out int? count) ? count : null;
             // Bridges and roads on a positive layer (level above 0), tunnels and roads below ground
             // (below 0), by source id: their level orders stacked crossings.
             var levels = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -94,7 +97,7 @@ namespace WorldEngine.Core.Import
                     RoundaboutCollapse.Result rings;
                     using (PlanTiming.Time(Feature, "roundabout rings, pass " + (pass + 1)))
                     rings = RoundaboutCollapse.Run(dataset, selected, context, request.MapSizeMetres,
-                        way => TypeOf(catalogue, way)?.Best.WidthMeters, way => levels.ContainsKey(SourceId(way)), SourceId, FeatureName, keep);
+                        way => TypeOf(catalogue, way, InferredLanes(way))?.Best.WidthMeters, way => levels.ContainsKey(SourceId(way)), SourceId, FeatureName, keep);
                     dataset = rings.Dataset;
                     selected = rings.Selected;
                     roundabouts = rings.Sources;
@@ -119,6 +122,10 @@ namespace WorldEngine.Core.Import
                 progress?.Report("Roads: choosing road types");
                 Dictionary<long, TransportWay> ways = selected.ToDictionary(w => w.OsmWayId);
                 var planned = new List<PlannedRoad>();
+                var byWay = graph.Edges.ToLookup(e => e.SourceWayId);
+                var nodeDegrees = graph.Report.NodeDegrees.ToDictionary(node => node.NodeId, node => node.Degree, StringComparer.Ordinal);
+                var laneFillStreets = new Dictionary<string, int?>(StringComparer.Ordinal);
+                var widthsWithoutLaneFill = new Dictionary<string, double>(StringComparer.Ordinal);
                 int outside = 0, cycleLanes = 0, cycleLaneTypes = 0;
                 foreach (long id in collapsed)
                     report.Add(new ReportEntry(Outcome.Skipped, FeatureName(ways[id]), "all of its points lie at one position"));
@@ -141,7 +148,35 @@ namespace WorldEngine.Core.Import
                     RoadClass roadClass = RoadSelection.RoadClassOf(way.Semantics.Highway);
                     bool oneWay = IsOneWay(way.Semantics, roadClass);
                     bool bike = HasCycleLane(way.Semantics);
-                    RoadTypeChoice? choice = TypeOf(catalogue, way, roadClass, oneWay, bike, out int lanes);
+                    int? inferred = InferredLanes(way);
+                    RoadTypeChoice? choice = TypeOf(catalogue, way, roadClass, oneWay, bike, inferred, out int lanes);
+                    string laneReason = inferred.HasValue ? StreetLaneReason : string.Empty;
+                    if (inferred.HasValue && choice != null)
+                    {
+                        RoadTypeChoice? fallback = TypeOf(catalogue, way, roadClass, oneWay, bike, null, out int fallbackLanes);
+                        double inferredMinimum = RoadsCleanup.ConnectedMinimumMeters(choice.Best);
+                        if (fallback != null)
+                        {
+                            double defaultMinimum = RoadsCleanup.ConnectedMinimumMeters(fallback.Best);
+                            if (defaultMinimum < inferredMinimum && byWay[way.OsmWayId].Any(edge =>
+                            {
+                                double length = TransportGeometryMath.PolylineLength(edge.Shape.Select(point => point.Coordinate).ToArray())
+                                    * context.HorizontalScale;
+                                // A narrow type gives crowded junctions more room when even the default needs lengthening.
+                                int combinedArms = nodeDegrees[edge.FromNodeId] + nodeDegrees[edge.ToNodeId] - 2;
+                                return length < inferredMinimum && (length >= defaultMinimum || combinedArms > RoadsCleanup.MaximumClusterArms);
+                            }))
+                            {
+                                inferred = null;
+                                choice = fallback;
+                                lanes = fallbackLanes;
+                                laneReason = "kept the default lanes because the inferred road type needs a longer piece between junctions";
+                            }
+                            else if (fallback.Best.WidthMeters < choice.Best.WidthMeters)
+                                widthsWithoutLaneFill[SourceId(way)] = fallback.Best.WidthMeters;
+                        }
+                    }
+                    if (streetLanes.ContainsKey(way.OsmWayId)) laneFillStreets[SourceId(way)] = inferred;
                     if (bike && choice != null) { cycleLanes++; if ((choice.Best.BikeLanes ?? 0) > 0) cycleLaneTypes++; }
                     if (choice == null)
                     {
@@ -149,7 +184,7 @@ namespace WorldEngine.Core.Import
                         continue;
                     }
 
-                    report.Add(new ReportEntry(Outcome.Built, feature, string.Empty));
+                    report.Add(new ReportEntry(laneReason.Length == 0 ? Outcome.Built : Outcome.Approximated, feature, laneReason));
                     planned.Add(new PlannedRoad(way, roadClass, choice, feature, lanes));
                 }
 
@@ -159,7 +194,6 @@ namespace WorldEngine.Core.Import
                         outside.ToString(CultureInfo.InvariantCulture) + " roads lie entirely outside the map", outside));
 
                 progress?.Report("Roads: fitting curves");
-                var byWay = graph.Edges.ToLookup(e => e.SourceWayId);
                 var pieces = new List<(RoadSubmission, RoadTypeChoice)>();
                 var sourceLines = new Dictionary<RoadSubmission, RoadPoint[]>();
                 var sourceEdges = new Dictionary<RoadSubmission, (PlannedRoad Road, TransportGraphEdge Edge)>();
@@ -174,14 +208,15 @@ namespace WorldEngine.Core.Import
                     if (!fact.Highway || !road.Type.OneWay || road.Type.ForwardLanes >= road.Lanes) continue;
                     if (!Highways.AllowsType(fact, road.Type) && catalogue.Find(RoadClass.Motorway, RoadDirection.OneWay, road.Lanes) is { } highway
                         && highway.Best.ForwardLanes > road.Type.ForwardLanes) road.Choice = highway;
-                    reducedLanes[road.Feature] = FormattableString.Invariant($"uses {road.Type.ForwardLanes} of the {road.Lanes} mapped lanes because the stock catalogue has no closer one-way type");
+                    string laneSource = laneFillStreets.TryGetValue(SourceId(road.Way), out int? fill) && fill.HasValue ? "inferred" : "mapped";
+                    reducedLanes[road.Feature] = FormattableString.Invariant($"uses {road.Type.ForwardLanes} of the {road.Lanes} {laneSource} lanes because the stock catalogue has no closer one-way type");
                 }
                 if (reducedLanes.Count != 0)
                     for (int i = 0; i < report.Count; i++)
                     {
                         ReportEntry e = report[i];
                         if (reducedLanes.TryGetValue(e.Feature, out string? note))
-                            report[i] = new ReportEntry(Outcome.Approximated, e.Feature, note);
+                            report[i] = new ReportEntry(Outcome.Approximated, e.Feature, e.Reason.Length == 0 ? note : e.Reason + "; " + note);
                     }
                 var approaches = SurfaceStreets.GradeApproaches(graph, planned.ToDictionary(r => r.Way.OsmWayId, r => SourceId(r.Way)), facts);
                 var nearRoundabout = new HashSet<string>(roundabouts.SelectMany(r => r.Roads), StringComparer.Ordinal);
@@ -208,7 +243,7 @@ namespace WorldEngine.Core.Import
                         {
                             if (!SurfaceStreets.IsSurface(facts[SourceId(road.Way)]) || road.Way.Semantics.IsRoundabout || edge.Shape.Count < 2)
                             {
-                                pieces.AddRange(Submit(road, edge, graph, context).Select(s => (s, road.Choice)));
+                                pieces.AddRange(Submit(road, edge, graph, context, road.Type).Select(s => (s, road.Choice)));
                                 continue;
                             }
                             string from = edge.FromNodeId, to = edge.ToNodeId;
@@ -231,9 +266,10 @@ namespace WorldEngine.Core.Import
                 int surfaceMerged, surfaceLeft;
                 IReadOnlyDictionary<string, RoadPoint[]> surfaceOrigins;
                 HashSet<string> keepCarriageways;
+                var streetSemantics = planned.ToDictionary(r => SourceId(r.Way), r => r.Way.Semantics, StringComparer.Ordinal);
                 using (PlanTiming.Time(Feature, "surface street blocks" + passName))
-                    (pieces, surfaceMerged, surfaceLeft, surfaceOrigins, keepCarriageways) = SurfaceStreets.Plan(pieces, sourceLines, facts, catalogue, report, LegacySource,
-                        guide => Submit(sourceEdges[guide].Road, sourceEdges[guide].Edge, graph, context), restrictedJunctions, viaWays);
+                    (pieces, surfaceMerged, surfaceLeft, surfaceOrigins, keepCarriageways) = SurfaceStreets.Plan(pieces, sourceLines, facts, streetSemantics, laneFillStreets, catalogue, report, LegacySource,
+                        (guide, type, reverse) => Submit(sourceEdges[guide].Road, sourceEdges[guide].Edge, graph, context, type, reverse), restrictedJunctions, viaWays);
 
                 var controlSources = acquired.Source == RoadSource.OpenStreetMap
                     ? TrafficControlSource.Read(dataset, selected, context, SourceId) : Array.Empty<TrafficControlSource>();
@@ -389,7 +425,8 @@ namespace WorldEngine.Core.Import
                         return (RoadsCleanup.Run(pieces, catalogue, report, branchProgress, facts,
                             leaveOutAlongside: request.LeaveOutServiceAlongside, deadEnds: deadEnds,
                             surfaceBlocks: (surfaceMerged, surfaceLeft, surfaceOrigins, keepCarriageways),
-                            restrictedJunctions: restrictedJunctions, viaWays: viaWays, fallback: fallback), deadEnds);
+                            restrictedJunctions: restrictedJunctions, viaWays: viaWays, fallback: fallback,
+                            widthsWithoutLaneFill: widthsWithoutLaneFill), deadEnds);
                 }
 
                 RoadsPlan Profile(RoadsPlan built, TerrainPlan? terrain, List<ReportEntry> report, IProgress<string>? branchProgress)
@@ -549,7 +586,7 @@ namespace WorldEngine.Core.Import
                 plan.RoundaboutSources = roundabouts;
                 plan.SourceGraph = graph;
                 plan.SourceContext = context;
-                plan.ScaleAdvice = MeasureScale(graph, ways, catalogue, context, request.DetailLevel);
+                plan.ScaleAdvice = MeasureScale(graph, ways, catalogue, context, request.DetailLevel, streetLanes);
                 plan.SourceLevels = levels;
                 plan.TunnelCarriers = tunnelCarriers;
                 plan.CycleLanes = (cycleLanes, cycleLaneTypes);
@@ -708,14 +745,15 @@ namespace WorldEngine.Core.Import
 
         // One piece of a road between two junctions (a graph edge), fitted with as few curves as
         // the game can build (RoadCurveFit); curves inside the piece meet at "<edge>:joint:<i>".
-        private static IEnumerable<RoadSubmission> Submit(PlannedRoad road, TransportGraphEdge edge, CanonicalTransportGraph graph, MapCoordinateContext context)
+        private static IEnumerable<RoadSubmission> Submit(PlannedRoad road, TransportGraphEdge edge, CanonicalTransportGraph graph,
+            MapCoordinateContext context, RoadType type, bool reverseType = false)
         {
             if (edge.Shape.Count < 2) yield break;
             RoadPoint from = Cs2(context, graph.GetNode(edge.FromNodeId).Coordinate);
             RoadPoint to = Cs2(context, graph.GetNode(edge.ToNodeId).Coordinate);
             var line = edge.Shape.Select(p => Cs2(context, p.Coordinate)).ToList();
             line[0] = from; line[line.Count - 1] = to;
-            List<RoadCurveFit.Cubic> fitted = RoadCurveFit.Fit(line, road.Type.WidthMeters / 2d);
+            List<RoadCurveFit.Cubic> fitted = RoadCurveFit.Fit(line, type.WidthMeters / 2d);
             if (fitted.Count == 0) yield break;
 
             var curves = new List<Curve>(fitted.Count + 1);
@@ -735,10 +773,10 @@ namespace WorldEngine.Core.Import
                 curves = loop.Halves(edge.StableId + ":joint:half").ToList();
             }
 
-            bool reverse = edge.Oneway == TransportOnewayDirection.Reverse;
+            bool reverse = reverseType || edge.Oneway == TransportOnewayDirection.Reverse;
             if (reverse) curves = curves.Select(c => c.Reversed()).Reverse().ToList();
             foreach (Curve c in curves)
-                yield return new RoadSubmission(road.Feature, SourceId(road.Way), edge.StableId, road.Type.PrefabId,
+                yield return new RoadSubmission(road.Feature, SourceId(road.Way), edge.StableId, type.PrefabId,
                     c.StartId, c.EndId, c.A, c.B, c.C, c.D, RoadNamesReport.StreetName(road.Way));
         }
 
@@ -803,8 +841,11 @@ namespace WorldEngine.Core.Import
         }
 
         // The scale recommended from a road graph (ScaleAdvice), each way judged by the road type it gets in the planning loop above.
-        private static ScaleAdvice? MeasureScale(CanonicalTransportGraph graph, IReadOnlyDictionary<long, TransportWay> ways, RoadCatalogue catalogue, MapCoordinateContext context, DetailLevel detail) =>
-            ScaleAdvice.Measure(graph, id => ways.TryGetValue(id, out TransportWay? way) ? TypeOf(catalogue, way)?.Best : null, context.GeometryProfile.RealWorldWidthMeters / 2d,
+        private static ScaleAdvice? MeasureScale(CanonicalTransportGraph graph, IReadOnlyDictionary<long, TransportWay> ways, RoadCatalogue catalogue,
+            MapCoordinateContext context, DetailLevel detail, IReadOnlyDictionary<long, int?> streetLanes) =>
+            ScaleAdvice.Measure(graph, id => ways.TryGetValue(id, out TransportWay? way)
+                ? TypeOf(catalogue, way, streetLanes.TryGetValue(id, out int? count) ? count : null)?.Best : null,
+                context.GeometryProfile.RealWorldWidthMeters / 2d,
                 detail, catalogue.Types.Any(t => t.IsRoadBuilder));
 
         /// <summary>
@@ -821,23 +862,73 @@ namespace WorldEngine.Core.Import
             RoadSelection selection = RoadSelection.Select(download.Dataset, request.DetailLevel, request.RoadClasses);
             CanonicalTransportGraph graph = new TransportTopologyCompiler().Compile(AtGroundLevel(download.Dataset, selection.Included, out _), context);
             token.ThrowIfCancellationRequested();
-            return MeasureScale(graph, selection.Included.ToDictionary(w => w.OsmWayId), request.RoadCatalogue!, context, request.DetailLevel);
+            return MeasureScale(graph, selection.Included.ToDictionary(w => w.OsmWayId), request.RoadCatalogue!, context, request.DetailLevel,
+                FillStreetLanes(selection.Included));
+        }
+
+        // Each mapped way casts one vote. A null value marks an unchanged member of a street with inferred lanes.
+        private static Dictionary<long, int?> FillStreetLanes(IReadOnlyList<TransportWay> ways)
+        {
+            var inferred = new Dictionary<long, int?>();
+            var streets = ways.Where(w => !string.IsNullOrWhiteSpace(w.Semantics.Name)
+                && RoadSelection.ClassOf(w.Semantics.Highway) != RoadClasses.Highways)
+                .GroupBy(w => (Name: w.Semantics.Name.Trim().ToUpperInvariant(), w.Semantics.Highway, w.Semantics.IsRoundabout,
+                    OneWay: IsOneWay(w.Semantics, RoadSelection.RoadClassOf(w.Semantics.Highway))));
+            foreach (var street in streets)
+            {
+                var byNode = street.SelectMany(w => w.OrderedNodeIds.Select(node => (node, w))).ToLookup(p => p.node, p => p.w);
+                var visitedWays = new HashSet<long>();
+                var visitedNodes = new HashSet<long>();
+                foreach (TransportWay start in street)
+                {
+                    if (!visitedWays.Add(start.OsmWayId)) continue;
+                    var component = new List<TransportWay> { start };
+                    for (int i = 0; i < component.Count; i++)
+                        foreach (long node in component[i].OrderedNodeIds)
+                            if (visitedNodes.Add(node))
+                                foreach (TransportWay neighbour in byNode[node])
+                                    if (visitedWays.Add(neighbour.OsmWayId)) component.Add(neighbour);
+
+                    if (component.Count < 2) continue;
+                    var untagged = new HashSet<long>();
+                    var counts = new List<int>();
+                    RoadClass roadClass = RoadSelection.RoadClassOf(street.Key.Highway);
+                    foreach (TransportWay way in component)
+                    {
+                        if (!way.Tags.Any(t => t.Key is "lanes" or "lanes:forward" or "lanes:backward" or "lanes:both_ways"))
+                            untagged.Add(way.OsmWayId);
+                        else if (RoadLanes.MappedPerDirection(roadClass, street.Key.OneWay, RoadTags(way)) is int mapped)
+                            counts.Add(mapped);
+                    }
+                    if (untagged.Count == 0 || counts.Count == 0) continue;
+                    int usual = counts.GroupBy(count => count).OrderByDescending(group => group.Count()).ThenBy(group => group.Key).First().Key;
+                    foreach (TransportWay way in component)
+                        inferred.Add(way.OsmWayId, untagged.Contains(way.OsmWayId) ? usual : (int?)null);
+                }
+            }
+            return inferred;
         }
 
         // The road type a way gets in the planning loop above.
-        private static RoadTypeChoice? TypeOf(RoadCatalogue catalogue, TransportWay way)
+        private static RoadTypeChoice? TypeOf(RoadCatalogue catalogue, TransportWay way, int? inferred)
         {
             RoadClass roadClass = RoadSelection.RoadClassOf(way.Semantics.Highway);
             bool oneWay = IsOneWay(way.Semantics, roadClass);
-            return TypeOf(catalogue, way, roadClass, oneWay, HasCycleLane(way.Semantics), out _);
+            return TypeOf(catalogue, way, roadClass, oneWay, HasCycleLane(way.Semantics), inferred, out _);
         }
 
-        private static RoadTypeChoice? TypeOf(RoadCatalogue catalogue, TransportWay way, RoadClass roadClass, bool oneWay, bool bike, out int lanes)
+        private static RoadTypeChoice? TypeOf(RoadCatalogue catalogue, TransportWay way, RoadClass roadClass, bool oneWay, bool bike, int? inferred, out int lanes)
+        {
+            var tags = RoadTags(way);
+            lanes = inferred ?? RoadLanes.PerDirection(roadClass, IsLink(way), oneWay, tags);
+            return catalogue.FindStreet(roadClass, oneWay ? RoadDirection.OneWay : RoadDirection.TwoWay, lanes, bike, tags, GradeLevel(way) ?? 0);
+        }
+
+        private static Dictionary<string, string> RoadTags(TransportWay way)
         {
             var tags = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (TransportTag t in way.Tags) tags[t.Key] = t.Value;
-            lanes = RoadLanes.PerDirection(roadClass, IsLink(way), oneWay, tags);
-            return catalogue.FindStreet(roadClass, oneWay ? RoadDirection.OneWay : RoadDirection.TwoWay, lanes, bike, tags, GradeLevel(way) ?? 0);
+            return tags;
         }
 
         // A painted cycle lane or a cycle track along the road (cycleway, cycleway:left/right/both).

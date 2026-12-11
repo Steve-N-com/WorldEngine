@@ -30,6 +30,9 @@ namespace WorldEngine.Core.Tests
             checks += await MountainPlacesGetTheAlpineSet();
             checks += await MountHorebFieldsFollowRealBoundaries();
             checks += await YosemiteGraniteIsLeftToTheGamesRock();
+            checks += await YosemitePreviewPaintsMappedRockAndKeepsCliffsBare();
+            checks += await RioPreviewPaintsMappedTidalFlatsAsSand();
+            checks += await DavisPreviewKeepsTheSamePaint();
             checks += await InnsbruckRockAboveTheTreeLineIsLeftToTheGame();
             checks += await TheSameRequestGivesTheSamePaint();
             checks += await AFailedCoverDownloadLeavesOpenStreetMapPaint();
@@ -342,6 +345,81 @@ namespace WorldEngine.Core.Tests
             int farmland = ground == null ? 0 : Enum.GetValues(typeof(GroundClass)).Cast<GroundClass>().Where(GroundPaintTable.IsFarmland).Sum(k => ground.CellCount(k));
             Check(farmland > 0, "OpenStreetMap farmland is still painted: " + farmland + " cells");
             return 3;
+        }
+
+        private static async Task<int> YosemitePreviewPaintsMappedRockAndKeepsCliffsBare()
+        {
+            TestPlace place = TestPlaces.Yosemite;
+            ISourceData? source = TestPlaces.OpenRecording(place);
+            if (source == null) return 0;
+            var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain, Layer.Water, Layer.Ground }, place.MapSizeMetres)
+            {
+                PreviewMappedGroundPaint = true
+            };
+            ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            GroundPlan ground = result.Plan.Ground!;
+            Check(ground.TerrainSet == TerrainSet.Alpine, "Yosemite has the alpine gravel slot");
+
+            int gravel = 0, gravelOnCliffs = 0;
+            TerrainPlan terrain = result.Plan.Terrain!;
+            double half = ground.MapSizeMetres / 2, d = ground.CellMetres;
+            for (int row = 0; row < ground.Texels; row += 4)
+                for (int col = 0; col < ground.Texels; col += 4)
+                {
+                    if (ground.TexelWeight(GroundPaintTable.DirtSlot, row, col) == 0) continue;
+                    double x = -half + (col + 0.5) * ground.TexelMetres, z = -half + (row + 0.5) * ground.TexelMetres;
+                    double dx = (terrain.HeightAt(x + d, z) - terrain.HeightAt(x - d, z)) / (2 * d);
+                    double dz = (terrain.HeightAt(x, z + d) - terrain.HeightAt(x, z - d)) / (2 * d);
+                    double slope = Math.Atan(Math.Sqrt(dx * dx + dz * dz)) * 180 / Math.PI;
+                    if (slope < 25 && ground.ClassAtPoint(x, z) == GroundClass.Bare) gravel++;
+                    if (slope > 40) gravelOnCliffs++;
+                }
+            Console.WriteLine("  Yosemite preview: " + gravel + " sampled gravel texels on gentle bare ground, " + gravelOnCliffs + " on slopes over 40 degrees");
+            Check(gravel > 500, "Yosemite's mapped rock and scree get alpine gravel on gentle ground: " + gravel + " sampled texels");
+            Check(gravelOnCliffs == 0, "Yosemite gets no gravel paint on slopes over 40 degrees: " + gravelOnCliffs + " sampled texels");
+            return 3;
+        }
+
+        private static async Task<int> RioPreviewPaintsMappedTidalFlatsAsSand()
+        {
+            TestPlace place = TestPlaces.RioTidalFlats;
+            ISourceData? source = TestPlaces.OpenRecording(place);
+            if (source == null) return 0;
+            var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain, Layer.Water, Layer.Ground }, place.MapSizeMetres);
+            ImportResult before = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            request.PreviewMappedGroundPaint = true;
+            ImportResult after = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            Check(before.Plan.Terrain != null && before.Plan.Water != null && before.Plan.Ground != null && after.Plan.Ground != null,
+                "Rio has a terrain, water and ground replay: " + TreesPlaceTests.Reasons(after));
+
+            GroundPlan oldPaint = before.Plan.Ground!, newPaint = after.Plan.Ground!;
+            int tidalSand = 0;
+            for (int row = 0; row < newPaint.Resolution; row++)
+                for (int col = 0; col < newPaint.Resolution; col++)
+                {
+                    if (oldPaint.ClassAt(row, col) != GroundClass.Wetland) continue;
+                    (double x, double z) = newPaint.CellCentre(row, col);
+                    if (oldPaint.TexelWeightAtPoint(GroundPaintTable.ForestFloorSlot, x, z) > 0
+                        && oldPaint.TexelWeightAtPoint(GroundPaintTable.SandSlot, x, z) == 0
+                        && newPaint.TexelWeightAtPoint(GroundPaintTable.SandSlot, x, z) > 0
+                        && newPaint.TexelWeightAtPoint(GroundPaintTable.ForestFloorSlot, x, z) == 0) tidalSand++;
+                }
+            Console.WriteLine("  Rio tidal flats: " + tidalSand + " previously forest-floor cells now have sand");
+            Check(tidalSand > 0, "Rio's mapped tidal flats get sand in place of forest floor: " + tidalSand + " cells");
+            return 2;
+        }
+
+        private static async Task<int> DavisPreviewKeepsTheSamePaint()
+        {
+            TestPlace place = TestPlaces.Davis;
+            ISourceData? source = TestPlaces.OpenRecording(place);
+            if (source == null) return 0;
+            var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain, Layer.Water, Layer.Ground }, place.MapSizeMetres);
+            ImportResult before = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            request.PreviewMappedGroundPaint = true;
+            ImportResult after = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            Check(before.Plan.Ground!.PackedTexels.SequenceEqual(after.Plan.Ground!.PackedTexels), "the preview leaves Davis ground paint byte-for-byte unchanged");
+            return 1;
         }
 
         private const int ReportChecks = 5;

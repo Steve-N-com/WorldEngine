@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using WorldEngine.Core.Import;
@@ -26,7 +27,10 @@ namespace WorldEngine.Core.Tests
             checks += await StackedDecksAreNotMerged();
             checks += await DecksWithABuildableGapStayApart();
             checks += await ShortStreetBridgesSideBySideStayApart();
+            checks += await RaisedTerminalsOnTheMergedSurfaceMerge();
             checks += await ThreeBridgeArmsPartBeforeTheirNextJunction();
+            checks += await ChongqingHaierRoadEndMoves();
+            checks += await NewYorkDividedStreetMedians();
             checks += await SanFranciscoCentralFreewayDecks();
             checks += await DavisRaisedCarriageways();
             checks += await MonacoRaisedCarriageways();
@@ -200,6 +204,135 @@ namespace WorldEngine.Core.Tests
             (RoadsPlan? plan, LayerReport report) = await osm.PlanAsync();
             Check(plan != null && !plan.Submissions.Any(s => s.PieceId.StartsWith(RoadsReport.RaisedPiecePrefix, StringComparison.Ordinal)), "decks 4 m apart are not merged");
             return 1;
+        }
+
+        private static async Task<int> RaisedTerminalsOnTheMergedSurfaceMerge()
+        {
+            var deck = new[] { ("highway", "secondary"), ("oneway", "yes"), ("lanes", "4"), ("bridge", "yes"), ("layer", "1") };
+            var osm = new RoadsCleanupTests.SyntheticOsm()
+                .Node(1, -200, 11).Node(2, 200, 11)
+                .Node(3, 200, -11).Node(4, -200, -11)
+                .Way(10, deck, 1, 2).Way(20, deck, 3, 4);
+            (RoadsPlan? plan, LayerReport report) = await osm.PlanAsync();
+            Check(plan != null, "the raised roads are planned: " + Describe(report));
+            // Each terminal moves 11 m sideways, over the 10 m limit, but its mapped position lies on the merged
+            // road's surface, so the decks merge and the over-limit move is reported (issue #123).
+            Check(plan!.Submissions.Any(s => s.PieceId.StartsWith(RoadsReport.RaisedPiecePrefix, StringComparison.Ordinal)),
+                "decks 22 m apart whose terminals lie on the merged road merge: " + Describe(report));
+            var kept = report.Entries.Where(e => e.Feature.StartsWith("road osm:way:", StringComparison.Ordinal)).ToArray();
+            Check(kept.Length == 2 && kept.All(e => e.Outcome != Outcome.Skipped && e.Reason.Contains("merged with the raised carriageway beside it", StringComparison.Ordinal)),
+                "both mapped roads stay accounted for and report the merge: " + Describe(report));
+            return 3;
+        }
+
+        /// <summary>Haier Road's raised merge may not move an end more than 20 m (issue #123).</summary>
+        private static async Task<int> ChongqingHaierRoadEndMoves()
+        {
+            TestPlace place = TestPlaces.Chongqing;
+            ISourceData? recorded = TestPlaces.OpenRecording(place);
+            if (recorded == null) return 0;
+            string? exportedCatalogue = Environment.GetEnvironmentVariable("WORLDENGINE_CATALOGUE");
+            RoadCatalogue catalogue = string.IsNullOrEmpty(exportedCatalogue) ? RoadsLayerTests.FixtureCatalogue() : RoadCatalogue.Load(exportedCatalogue);
+            var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain, Layer.Water, Layer.Roads, Layer.Roundabouts, Layer.OutsideConnections, Layer.RoadNames, Layer.TrafficControl },
+                place.MapSizeMetres, surroundingsSizeMetres: TestPlaces.SurroundingsSizeMetres(place), smoothing: Smoothing.Light)
+            {
+                RoadCatalogue = catalogue,
+                RoadRetryPause = TimeSpan.Zero,
+                DetailLevel = DetailLevel.Everything
+            };
+            ImportResult result = await ImportPlanner.PlanAsync(request, recorded, null, CancellationToken.None);
+            LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Roads);
+            bool HaierWay(string sourceId) => sourceId is "osm:way:139501200" or "osm:way:458576564";
+            ReportEntry[] haier = report.Entries.Where(e => e.Feature.StartsWith("road osm:way:139501200 ", StringComparison.Ordinal)
+                || e.Feature.StartsWith("road osm:way:458576564 ", StringComparison.Ordinal)).ToArray();
+            Check(haier.Length == 2 && haier.All(e => e.Outcome != Outcome.Skipped), "both Haier Road carriageways are accounted for and kept");
+            static IEnumerable<Match> Moves(ReportEntry entry) => Regex.Matches(entry.Reason,
+                @"a piece's end moved ([0-9.]+) m onto a merged raised road(?: \(([0-9.]+) m along, ([0-9.]+) m sideways\))?(, over the 10 m sideways limit but within the merged road's surface)?").Cast<Match>();
+            static double Metres(Match move, int group) => double.Parse(move.Groups[group].Value, CultureInfo.InvariantCulture);
+            Match[] haierMoves = haier.SelectMany(Moves).ToArray();
+            double largest = haierMoves.Select(m => Metres(m, 1)).DefaultIfEmpty().Max();
+            Console.WriteLine(FormattableString.Invariant($"Chongqing Haier Road raised merge maximum reported move: {largest:0.0} m ({haierMoves.Length} reports)"));
+            int checks = 3;
+            if (catalogue.RoadBuilderTypes.Count > 0)
+            {
+                Check(haierMoves.Length > 0, "the exported Road Builder catalogue exercises the Haier Road end move");
+                Check(result.Plan.Roads?.Submissions.Any(s => HaierWay(s.SourceId)
+                    && s.PieceId.StartsWith(RoadsReport.RaisedPiecePrefix, StringComparison.Ordinal)) == true,
+                    "the exported Road Builder catalogue retains a merged Haier Road section in the plan");
+                checks += 2;
+            }
+            Check(largest <= 20, "the largest reported Haier Road raised merge move stays within 20 m");
+            Check(report.Entries.SelectMany(Moves).All(m => m.Groups[2].Success && Metres(m, 2) <= 20 && (Metres(m, 3) <= 10 || m.Groups[4].Success)),
+                "reported raised merge moves stay within both directional limits in Chongqing");
+            return checks;
+        }
+
+        /// <summary>
+        /// Issue #127: New York's divided streets become one road with a median. East Houston Street merges although its
+        /// cross streets meet the carriageways apart (ends on the merged road's surface move onto its centre line), the merged
+        /// streets take median types, and Borinquen Place's two bridges by the merge are still built.
+        /// </summary>
+        private static async Task<int> NewYorkDividedStreetMedians()
+        {
+            TestPlace place = TestPlaces.NewYork;
+            ISourceData? recorded = TestPlaces.OpenRecording(place);
+            if (recorded == null) return 0;
+            string? exportedCatalogue = Environment.GetEnvironmentVariable("WORLDENGINE_CATALOGUE");
+            RoadCatalogue catalogue = string.IsNullOrEmpty(exportedCatalogue) ? RoadsLayerTests.FixtureCatalogue() : RoadCatalogue.Load(exportedCatalogue);
+            var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain, Layer.Water, Layer.Roads, Layer.Roundabouts, Layer.OutsideConnections, Layer.RoadNames, Layer.TrafficControl },
+                place.MapSizeMetres, surroundingsSizeMetres: TestPlaces.SurroundingsSizeMetres(place), smoothing: Smoothing.Light)
+            {
+                RoadCatalogue = catalogue,
+                RoadRetryPause = TimeSpan.Zero,
+                DetailLevel = DetailLevel.Everything
+            };
+            ImportResult result = await ImportPlanner.PlanAsync(request, recorded, null, CancellationToken.None);
+            LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Roads);
+            ReportEntry[] Street(string name) => report.Entries.Where(e => e.Feature.StartsWith("road osm:way:", StringComparison.Ordinal)
+                && e.Feature.Contains(" " + name + " (", StringComparison.Ordinal)).ToArray();
+            const string Merged = "merged with its opposite carriageway into one two-way road";
+            ReportEntry[] houston = Street("East Houston Street");
+            int houstonMerged = houston.Count(e => e.Reason.Contains(Merged, StringComparison.Ordinal));
+            Console.WriteLine("New York East Houston Street: " + houstonMerged + " of " + houston.Length + " ways merged into one road");
+            Check(houston.Length > 0 && houstonMerged >= 0.8 * houston.Length, "East Houston Street's carriageways merge into one road");
+            Check(report.Entries.SelectMany(e => Regex.Matches(e.Reason, @"\(([0-9.]+) m sideways, over the 10 m sideways limit but within the merged road's surface\)").Cast<Match>())
+                .All(m => double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) <= 20), "a ground end moved past 10 m stays within the widest merged road's half width");
+            Check(report.Entries.Where(e => e.Feature.StartsWith("road osm:way:39972825 ", StringComparison.Ordinal)
+                    || e.Feature.StartsWith("road osm:way:420322356 ", StringComparison.Ordinal)).All(e => e.Outcome != Outcome.Skipped),
+                "Borinquen Place's bridges by the merged street are still built");
+            int checks = 3;
+            if (catalogue.Types.Any(t => t.PrefabId == "RoadPrefab:Medium Road Divided"))
+            {
+                var types = catalogue.Types.ToDictionary(t => t.PrefabId, StringComparer.Ordinal);
+                HashSet<string> streets = new HashSet<string>(houston.Concat(Street("Battery Place")).Where(e => e.Reason.Contains(Merged, StringComparison.Ordinal))
+                    .Select(e => e.Feature.Split(' ')[1]), StringComparer.Ordinal);
+                RoadSubmission[] mergedPieces = result.Plan.Roads!.Submissions.Where(s => streets.Contains(s.SourceId)
+                    && types.TryGetValue(s.PrefabId, out RoadType? t) && !t.OneWay).ToArray();
+                Check(mergedPieces.Length > 0 && mergedPieces.All(s => s.PrefabId.IndexOf("Divided", StringComparison.OrdinalIgnoreCase) >= 0 || s.PrefabId.IndexOf("median", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "merged East Houston Street and Battery Place take road types with a median: " + string.Join(", ", mergedPieces.Where(s => s.PrefabId.IndexOf("Divided", StringComparison.OrdinalIgnoreCase) < 0 && s.PrefabId.IndexOf("median", StringComparison.OrdinalIgnoreCase) < 0).Select(s => s.SourceId + " " + s.PieceId + " " + s.PrefabId).Distinct().Take(12)));
+                checks++;
+            }
+            return checks + PortAuthorityBusRoadsKeepTheirLevels(result.Plan.Roads!, report);
+        }
+
+        /// <summary>
+        /// Issue #129: the Port Authority Bus Terminal's upper-floor bus road (tunnel=yes, layer=3) is built raised, not
+        /// sunk as a tunnel, and the streets around the terminal stay at ground level instead of ramping down to it.
+        /// </summary>
+        private static int PortAuthorityBusRoadsKeepTheirLevels(RoadsPlan plan, LayerReport report)
+        {
+            RoadSubmission[] Pieces(long id) => plan.Submissions.Where(s => s.SourceId == "osm:way:" + id).ToArray();
+            RoadSubmission[] covered = Pieces(1148593542);
+            Check(covered.Length > 0 && covered.All(s => s.Level > 0), "the terminal's covered bus road on layer 3 is raised: "
+                + string.Join(", ", covered.Select(s => s.PieceId + " L" + s.Level)));
+            Check(report.Entries.Any(e => e.Feature.StartsWith("road osm:way:1148593542 ", StringComparison.Ordinal) && e.Reason.Contains(Tunnels.CoveredAboveNote, StringComparison.Ordinal)),
+                "the covered bus road is reported built raised, not as a tunnel");
+            // 9th Avenue, West 40th Street and West 41st Street by the terminal.
+            long[] streets = { 525729010, 1025734022, 505317789, 847002232, 1031879418, 626739792, 1043336433 };
+            RoadSubmission[] lowered = streets.SelectMany(Pieces).Where(s => s.Level < 0 || s.StartElevationMetres < -0.5 || s.EndElevationMetres < -0.5).ToArray();
+            Check(streets.All(id => Pieces(id).Length > 0) && lowered.Length == 0, "the streets around the terminal stay at ground level: "
+                + string.Join(", ", lowered.Select(s => s.SourceId + " L" + s.Level + " " + s.StartElevationMetres.ToString("0.0", CultureInfo.InvariantCulture) + "/" + s.EndElevationMetres.ToString("0.0", CultureInfo.InvariantCulture))));
+            return 3;
         }
 
         /// <summary>The Central Freeway stays divided where clearance allows it and reports each retained merge.</summary>

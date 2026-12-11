@@ -136,6 +136,19 @@ namespace WorldEngine.Core.Roads
         }
 
 
+        internal RoadType? FindAsymmetricStreet(RoadClass roadClass, int forward, int backward, bool bikeLanes) => VanillaTypes
+            .Where(t => !t.IsRoadBuilder && !t.OneWay && !t.Highway && t.BuildsOnGround && !t.UpgradeOnly
+                && (t.ForwardLanes == forward && t.BackwardLanes == backward
+                    || t.ForwardLanes == backward && t.BackwardLanes == forward))
+            .Select(t => (Type: t, Penalty: FamilyPenalty(roadClass, RoadTypeFamilies.Of(t))))
+            .Where(t => t.Penalty.HasValue)
+            .OrderBy(t => bikeLanes && t.Type.BikeLanes > 0 ? 0 : 1)
+            .ThenBy(t => t.Penalty)
+            .ThenBy(t => t.Type.WidthMeters)
+            .ThenBy(t => t.Type.PrefabId, StringComparer.Ordinal)
+            .Select(t => t.Type)
+            .FirstOrDefault();
+
         // Symmetric types only: a lane count per direction says nothing about an asymmetric
         // two-way type, so those are left for a later, explicit choice.
         private static int? LanesPerDirection(RoadType t)
@@ -546,6 +559,7 @@ namespace WorldEngine.Core.Roads
         public bool HasMedian { get; }
         public bool SupportsElevated { get; }
         public bool SupportsTunnel { get; }
+        internal bool HasAsymmetricLanes => !OneWay && ForwardLanes > 0 && BackwardLanes > 0 && ForwardLanes != BackwardLanes;
         internal bool HasAsymmetricLayout => !OneWay && ForwardLanes != BackwardLanes || Sidewalks == 1 || ParkingLanes == 1;
 
         /// <summary>
@@ -683,7 +697,9 @@ namespace WorldEngine.Core.Roads
         Gravel,
         PedestrianStreet,
         Quay,
-        ElevatedOnly
+        ElevatedOnly,
+        /// <summary>A road that belongs to one of the game's buildings or add-ons (a harbour gate road), never a street.</summary>
+        Special
     }
 
     public static class RoadTypeFamilies
@@ -699,11 +715,24 @@ namespace WorldEngine.Core.Roads
             // traffic, gravel roads are unpaved, alleys have no real sidewalks.
             string id = type.PrefabId;
             if (Has(id, "quay")) return RoadTypeFamily.Quay;
+            // Issue 5 (2026-12-04): with the game's ports content the catalogue holds "HarborGateRoad01" and
+            // "HarborGateRoadOneway02", two-lane roads by their lanes, and a whole town was built from them. Such a
+            // road is named like an asset (one word ending in a number: also "QuayLarge01", "ExtradosedBridge01"),
+            // where every street type is named in words ("Small Road", "Highway Oneway - 2 lanes"). A type named
+            // that way, or a harbour road, is never a street; Road Builder types have their own names and rules.
+            if (!type.IsRoadBuilder && (Has(id, "harbor") || Has(id, "harbour") || AssetStyleName(id))) return RoadTypeFamily.Special;
             if (Has(id, "pedestrian street")) return RoadTypeFamily.PedestrianStreet;
             if (Has(id, "covered bridge")) return RoadTypeFamily.ElevatedOnly;
             if (Has(id, "gravel road")) return RoadTypeFamily.Gravel;
             if (Has(id, "alley")) return RoadTypeFamily.Alley;
             return RoadTypeFamily.Street;
+        }
+
+        // The name after "RoadPrefab:" is one word that ends in a digit.
+        internal static bool AssetStyleName(string prefabId)
+        {
+            string name = prefabId.Substring(prefabId.IndexOf(':') + 1).Trim();
+            return name.Length > 1 && name.IndexOf(' ') < 0 && char.IsDigit(name[name.Length - 1]);
         }
 
         private static bool Has(string value, string token) => value.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0;

@@ -22,6 +22,7 @@ namespace WorldEngine.Core.Tests
         {
             _checks = 0;
             CatalogueListsTrackTypes();
+            BuildingRoadsAreNeverStreets();
             RailIsAppliedAfterTheRoads();
             await StreetTramDoesNotWidenARoadBuilderBlock();
             await TramTrackEndJoinsTheStreetTramEnd();
@@ -55,6 +56,25 @@ namespace WorldEngine.Core.Tests
             Check(catalogue.Types.Single().TramTracks == null, "a road without the tramTracks field may or may not carry tram tracks");
             Check(RoadCatalogue.Parse(Header + Road.Replace("\n", "\ttramTracks=1\n")).Types.Single().TramTracks == true, "a road the game lets carry tram tracks says so");
             Fails(() => RoadCatalogue.Parse(Header + Road + Track.Replace("kind=train", "kind=monorail")), "track kind 'monorail'", "an unknown track kind");
+        }
+
+        /// <summary>
+        /// Public issue 5: a ports add-on brought harbour gate roads into the game's list, and they were
+        /// picked for ordinary town streets. A road that belongs to a building is never a street.
+        /// </summary>
+        private static void BuildingRoadsAreNeverStreets()
+        {
+            string gate = Road.Replace("Small Road", "HarborGateRoad01").Replace("width=16", "width=14");
+            string gateOneWay = Road.Replace("Small Road", "HarborGateRoadOneway02").Replace("backward=1", "backward=0").Replace("oneway=0", "oneway=1").Replace("width=16", "width=14");
+            RoadCatalogue catalogue = RoadCatalogue.Parse(Header + gate + gateOneWay + Road);
+            Check(catalogue.Types.Where(t => t.PrefabId.Contains("Harbor")).All(t => RoadTypeFamilies.Of(t) == RoadTypeFamily.Special),
+                "harbour gate roads are told apart from streets");
+            Check(RoadTypeFamilies.Of(catalogue.Types.Single(t => t.PrefabId.EndsWith("Small Road"))) == RoadTypeFamily.Street, "an ordinary small road is still a street");
+            foreach (RoadClass roadClass in Enum.GetValues(typeof(RoadClass)))
+                foreach (RoadDirection direction in new[] { RoadDirection.TwoWay, RoadDirection.OneWay })
+                    Check(catalogue.Find(roadClass, direction)?.Best.PrefabId.Contains("Harbor") != true, "no " + roadClass + " " + direction + " road is built as a harbour gate road");
+            Check(catalogue.Find(RoadClass.Residential, RoadDirection.TwoWay)?.Best.PrefabId == "RoadPrefab:Small Road", "a residential street takes the small road");
+            Check(RoadCatalogue.Parse(Header + gate + gateOneWay).Find(RoadClass.Residential, RoadDirection.OneWay) == null, "with only harbour gate roads on offer a street has no type");
         }
 
         private static void RailIsAppliedAfterTheRoads()

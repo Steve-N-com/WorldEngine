@@ -31,6 +31,7 @@ namespace WorldEngine.Core.Tests
             checks += await ATunnelTooSteepAtItsGradeIsPlannedSteeper();
             checks += await AJoinedTunnelNetworkLosesOnlyTheLegThatCannotReachTheSurface();
             checks += await ATunnelOffABridgeJoinsItAtItsLevel();
+            checks += await ACoveredRoadOnAPositiveLayerIsRaised();
             checks += await ATunnelUnderABridgeOnlyStaysUnderTheGround();
             checks += await ATunnelRampsDownTheBridgeRampItContinues();
             checks += await ABridgeRampEndsOnTheGroundWhereItsTunnelIsLeftOut();
@@ -257,6 +258,31 @@ namespace WorldEngine.Core.Tests
             }
             Check(PortalsMeetTheGround(plan, out string portals), "the portal ramps meet the ground: " + portals);
             return 8;
+        }
+
+        /// <summary>
+        /// Issue #129 (the Port Authority Bus Terminal's upper-floor bus roads): a road mapped tunnel=yes on layer 3 is a
+        /// covered road in a building above the ground. It is planned raised over the street it crosses, not as a tunnel,
+        /// and the roads joining it are not lowered on a ramp down to it. Its report says how it was built.
+        /// </summary>
+        private static async Task<int> ACoveredRoadOnAPositiveLayerIsRaised()
+        {
+            var osm = new RoadsCleanupTests.SyntheticOsm()
+                .Node(1, -700, 0).Node(2, -150, 0).Node(3, 150, 0).Node(4, 700, 0)
+                .Node(5, 0, -800).Node(6, 0, 800)
+                .Way(10, "primary", 1, 2)
+                .Way(11, new[] { ("highway", "primary"), ("tunnel", "yes"), ("layer", "3") }, 2, 3)
+                .Way(12, "primary", 3, 4)
+                .Way(20, "primary", 5, 6);
+            (RoadsPlan? plan, LayerReport report) = await osm.PlanAsync();
+            string Reasons() => string.Join("; ", report.Entries.Where(e => e.Reason.Length > 0).Select(e => e.Feature + ": " + e.Outcome + " " + e.Reason));
+            Check(plan != null && plan.TunnelsPlanned == 0 && plan.Submissions.All(s => s.Level >= 0), "nothing is planned as a tunnel: " + Reasons());
+            Check(plan!.Submissions.Any(s => s.SourceId == "osm:way:11" && s.Level > 0), "the covered road is raised: "
+                + string.Join(", ", plan.Submissions.Where(s => s.SourceId == "osm:way:11").Select(s => s.PieceId + " L" + s.Level)));
+            ReportEntry entry = report.Entries.Single(e => e.Feature.StartsWith("road osm:way:11 ", StringComparison.Ordinal));
+            Check(entry.Outcome == Outcome.Approximated && entry.Reason.Contains(Tunnels.CoveredAboveNote, StringComparison.Ordinal), "it is reported built raised: " + entry.Outcome + " " + entry.Reason);
+            Check(report.Entries.All(e => !e.Reason.Contains(Tunnels.RampReason, StringComparison.Ordinal)), "no road is lowered on a ramp down to it: " + Reasons());
+            return 4;
         }
 
         /// <summary>

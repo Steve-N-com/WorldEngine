@@ -56,7 +56,7 @@ namespace WorldEngine.Core.Tests
             var place = TestPlaces.Davis;
             var none = new CountingSource(null, _ => true);
             await ImportPlanner.PlanAsync(new ImportRequest(place.Latitude, place.Longitude, new Layer[0], place.MapSizeMetres), none, null, CancellationToken.None);
-            Check(none.Requests.IsEmpty, "an Import with no Layers checked sends no requests: " + string.Join(", ", none.Requests));
+            Check(none.Requests.IsEmpty, "an Import with no Layers checked sends no requests: " + string.Join(", ", none.Requests.Select(r => r.Identity.Provider.DatasetId.Value)));
 
             foreach (Layer only in AllLayers)
             {
@@ -65,7 +65,7 @@ namespace WorldEngine.Core.Tests
                 await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
                 foreach (Layer other in AllLayers.Where(l => l != only))
                     Check(!source.Requests.Any(r => LayersOf(r).Contains(other) && !LayersOf(r).Contains(only)),
-                        other + " is unchecked, so an Import of " + only + " sends it no requests: " + string.Join(", ", source.Requests));
+                        other + " is unchecked, so an Import of " + only + " sends it no requests: " + string.Join(", ", source.Requests.Select(r => r.Identity.Provider.DatasetId.Value)));
             }
             return 1 + AllLayers.Length;
         }
@@ -76,7 +76,7 @@ namespace WorldEngine.Core.Tests
             ISourceData? recorded = TestPlaces.OpenRecording(place);
             if (recorded == null) return Skip(place, "every non-terrain source failing");
 
-            var source = new CountingSource(recorded, r => !LayersOf(r.Identity.Provider.ProviderId.Value).Contains(Layer.Terrain));
+            var source = new CountingSource(recorded, r => !LayersOf(r).Contains(Layer.Terrain));
             var request = Request(place, AllLayers);
             ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
 
@@ -87,7 +87,8 @@ namespace WorldEngine.Core.Tests
                 // A Layer with its own downloads names the failed download; one built on another
                 // Layer's data (road names on roads) names what it is missing.
                 LayerReport report = result.Report.Layers.Single(l => l.Layer == layer);
-                bool downloads = source.Requests.Any(r => LayersOf(r).Contains(layer));
+                bool downloads = source.Requests.Any(r => LayersOf(r).Contains(layer))
+                    && (layer != Layer.RoadUpgrades || result.Plan.Roads?.SourceDataset != null);
                 Check(report.Entries.Any(e => e.Outcome == Outcome.Skipped && e.Reason.Length > 0
                     && (!downloads || e.Reason.IndexOf("network unreachable", StringComparison.Ordinal) >= 0)),
                     layer + " is reported as skipped with its cause: " + Reasons(result));
@@ -103,7 +104,7 @@ namespace WorldEngine.Core.Tests
             ISourceData? recorded = TestPlaces.OpenRecording(place);
             if (recorded == null) return Skip(place, "terrain failing");
 
-            var source = new CountingSource(recorded, r => LayersOf(r.Identity.Provider.ProviderId.Value).Contains(Layer.Terrain));
+            var source = new CountingSource(recorded, r => LayersOf(r).Contains(Layer.Terrain));
             var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain, Layer.Water }, place.MapSizeMetres);
             ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
 
@@ -281,16 +282,22 @@ namespace WorldEngine.Core.Tests
         /// <summary>A request for the place at 1:1 with the test road catalogue, so the Roads Layer can plan.</summary>
         private static ImportRequest Request(TestPlace place, params Layer[] layers) =>
             new ImportRequest(place.Latitude, place.Longitude, layers, place.MapSizeMetres) { RoadCatalogue = RailTests.FixtureCatalogue(), RoadRetryPause = TimeSpan.Zero };
-        private static Layer[] AllLayers => (Layer[])Enum.GetValues(typeof(Layer));
+        private static Layer[] AllLayers => ImportPlan.ApplyOrder.ToArray();
 
         /// <summary>
-        /// The Layers a request is for, by its provider. A new Layer's providers are added here. The
+        /// The Layers a request is for, by its provider and dataset. The
         /// OpenFreeMap tiles carry water and also parks and orchards, so both Layers request them;
         /// the Roads Layer reads its roads from them when OpenStreetMap does not answer. The Rail Layer
         /// reads the same OpenStreetMap download as the roads.
         /// </summary>
-        private static Layer[] LayersOf(string provider)
+        private static Layer[] LayersOf(DownloadRequestSpec request)
         {
+            string provider = request.Identity.Provider.ProviderId.Value;
+            string dataset = request.Identity.Provider.DatasetId.Value;
+            if (dataset == "osm-transit-stops") return new[] { Layer.TransitStops };
+            if (dataset == "osm-fences-and-blocks") return new[] { Layer.Fences };
+            if (dataset == "osm-street-trees") return new[] { Layer.Trees, Layer.RoadUpgrades };
+            if (dataset == "osm-tree-types") return new[] { Layer.Trees };
             if (provider.IndexOf("openfreemap", StringComparison.OrdinalIgnoreCase) >= 0) return new[] { Layer.Water, Layer.Trees, Layer.Roads, Layer.Ground, Layer.NaturalResources, Layer.Rail };
             if (provider == "usgs-mrds") return new[] { Layer.NaturalResources };
             if (provider == ClimateLayer.ProviderName) return new[] { Layer.Climate };
@@ -331,7 +338,7 @@ namespace WorldEngine.Core.Tests
             }
         }
 
-        /// <summary>Records the provider of every request; fails those <c>fails</c> picks and passes the rest to <c>inner</c>.</summary>
+        /// <summary>Records each request; fails those <c>fails</c> picks and passes the rest to <c>inner</c>.</summary>
         private sealed class CountingSource : ISourceData
         {
             private readonly ISourceData? _inner;
@@ -339,11 +346,11 @@ namespace WorldEngine.Core.Tests
 
             public CountingSource(ISourceData? inner, Func<DownloadRequestSpec, bool> fails) { _inner = inner; _fails = fails; }
 
-            public ConcurrentQueue<string> Requests { get; } = new ConcurrentQueue<string>();
+            public ConcurrentQueue<DownloadRequestSpec> Requests { get; } = new ConcurrentQueue<DownloadRequestSpec>();
 
             public Task<SourceResponse> FetchAsync(DownloadRequestSpec request, CancellationToken token)
             {
-                Requests.Enqueue(request.Identity.Provider.ProviderId.Value);
+                Requests.Enqueue(request);
                 return _inner == null || _fails(request)
                     ? Task.FromResult(SourceResponse.Failed(null, "network unreachable"))
                     : _inner.FetchAsync(request, token);

@@ -1,6 +1,6 @@
 # Known issues
 
-These are the limits of World Engine 0.9.0-beta.3 that you will meet. The
+These are the limits of World Engine 0.9.0-beta.7 that you will meet. The
 numbers come from measured runs on the places named; other places will differ,
 and none of them is a promise.
 
@@ -33,16 +33,26 @@ map ("Roads you can't change in a city without the Anarchy mod: N of M (P%)").
 
 Where motorways and ramps cross over each other on steep ground, many roads
 come out rough. On Chongqing about 13 percent of the roads were rough.
+In very dense places such as Chongqing, one end of a raised road can still
+move a long way onto a merged deck.
+
+One freeway merge in Honolulu can move a road end 10.8 m sideways.
+The Import report names this exception when it occurs.
 
 ## Tunnels are partial
 
 Some tunnels are built and others are not. The Import report lists the roads
 that were left out or built rough.
 
+Roads stacked inside large buildings, such as bus terminal floors, can sit
+closer together than the game allows, and some underground ramps there are
+left out. Covered rail yards can show as open trenches.
+
 ## Rail is weak in dense cities
 
 Surface railway and tram tracks are built, but in dense city centres expect
-gaps and rough pieces. Stations, stops and subway lines are not built.
+gaps and rough pieces. The Transit stops Layer is held back for this beta.
+Stations and subway lines are also unavailable.
 
 ## Cliffs show the game's own rock colour
 
@@ -54,6 +64,12 @@ colour of the real rock.
 Generating a large city takes 10 to 35 minutes, depending on the place, the
 Road Detail and your computer. The panel shows an estimate before you start and
 the time left while it works.
+
+## Parking lots are still a trial
+
+The trial starts with the largest mapped lots. It builds up to 100 lots and
+12,000 spaces, with up to 1,500 spaces per lot. The Import report counts the
+lots left out and explains why.
 
 ## Other limits
 

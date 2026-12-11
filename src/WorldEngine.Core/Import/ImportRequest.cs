@@ -60,7 +60,13 @@ namespace WorldEngine.Core.Import
         RoadUpgrades,
 
         /// <summary>Map coordinates and regional climate normals at the Import centre.</summary>
-        Climate
+        Climate,
+
+        /// <summary>Mapped fences and hedges outside built-up blocks.</summary>
+        Fences,
+
+        /// <summary>Mapped passenger stops and stations, held for #122.</summary>
+        TransitStops,
     }
 
     /// <summary>How closely trees stand, and so how many an Import may place at most.</summary>
@@ -182,7 +188,7 @@ namespace WorldEngine.Core.Import
             double surroundingsSizeMetres = 0d, Smoothing smoothing = Smoothing.Off)
         {
             Centre = new Wgs84Coordinate(latitude, longitude);
-            Layers = (layers ?? throw new ArgumentNullException(nameof(layers))).Distinct().OrderBy(l => l).ToArray();
+            Layers = (layers ?? throw new ArgumentNullException(nameof(layers))).Where(ImportPlan.ApplyOrder.Contains).Distinct().OrderBy(l => l).ToArray();
             if (double.IsNaN(mapSizeMetres) || double.IsInfinity(mapSizeMetres) || mapSizeMetres <= 0)
                 throw new ArgumentOutOfRangeException(nameof(mapSizeMetres), "The map size must be a positive number of metres.");
             if (double.IsNaN(scale) || scale < MinimumScale || scale > MaximumScale)
@@ -221,10 +227,19 @@ namespace WorldEngine.Core.Import
         /// <summary>Smoothing applied to the playable heights.</summary>
         public Smoothing Smoothing { get; }
 
+        /// <summary>
+        /// Null uses the regional defaults (Japan and the Netherlands). True also tries preview providers.
+        /// False skips national lidar.
+        /// </summary>
+        public bool? PreferNationalLidar { get; set; }
+
         public bool Includes(Layer layer) => Layers.Contains(layer);
 
         /// <summary>The road types that ship with the game; the Roads Layer is skipped without it.</summary>
         public RoadCatalogue? RoadCatalogue { get; set; }
+
+        public FencePrefabCapability? FencePrefab { get; set; }
+        public FencePrefabCapability? HedgePrefab { get; set; }
 
         public DetailLevel DetailLevel { get; set; } = DetailLevel.Streets;
 
@@ -332,6 +347,12 @@ namespace WorldEngine.Core.Import
         /// to 30 (EF) uses that zone instead, with the region still from the coordinates (tests).
         /// </summary>
         public int? ForceClimateZone { get; set; }
+
+        /// <summary>Preview mapped bare rock, scree and tidal flats using the existing gravel and sand slots.</summary>
+        public bool PreviewMappedGroundPaint { get; set; }
+
+        /// <summary>Use regional sea-floor data outside the playable square when available.</summary>
+        public bool PreviewBathymetry { get; set; }
 
         /// <summary>
         /// The map's sea level in game metres (WaterSystem.SeaLevel), read from the game; a new map

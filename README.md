@@ -4,9 +4,9 @@ World Engine is a mod for the Cities: Skylines II Map Editor that builds a real
 place on a new empty map. You type a place name or coordinates and press
 Generate; the mod downloads open map data for that place and builds its
 terrain, water, roads and street names, paths, rail and tram tracks, trees,
-ground paint and natural resources as well as the game allows.
+ground paint, fences and hedges, and natural resources as well as the game allows.
 
-This is a beta, version 0.9.0-beta.3. Read [KNOWN_ISSUES.md](KNOWN_ISSUES.md)
+This is a beta, version 0.9.0-beta.7. Read [KNOWN_ISSUES.md](KNOWN_ISSUES.md)
 before you rely on a result.
 
 ## What you need
@@ -60,9 +60,11 @@ The **Advanced** section, closed at first, holds the other options:
 - What to build: one checkbox per layer (for example Terrain, Water, Roads,
   Road Names, Paths, Rail, Trees, Natural Resources), so you can leave parts
   out.
-- Look: tree density and terrain smoothing.
-- Roads: "Use Road Builder roads", shown only when the Road Builder mod is
-  installed (see below).
+- Look: tree density, terrain smoothing, mapped rock, scree and tidal flats,
+  and the real sea floor.
+- Roads: **Parking lots (trial)** adds usable parking spaces and aisles to
+  mapped surface lots. "Use Road Builder roads" is shown when the Road
+  Builder mod is installed (see below).
 - Developer: switches used for testing. The defaults suit players.
 
 Every option has a tooltip. Road Detail and the Advanced options are remembered
@@ -140,12 +142,15 @@ the climate zone map. The data keeps its own licences:
 | [Köppen-Geiger maps 1991-2020](https://doi.org/10.6084/m9.figshare.21789074), Beck, H. E. et al., Scientific Data 10, 724 (2023); shipped with the mod, converted to run-length rows | Choice of tree species | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 The panel shows these credits under "Show credits". A map you save holds data
-derived from these sources, under their licences.
+derived from these sources, under their licences. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the national lidar and
+measured sea-floor data, including GSI Japan, AHN via PDOK, NOAA NCEI and EMODnet.
 
 ## Licence
 
-The code is under the MIT licence; see [LICENSE](LICENSE). Code and techniques
-adapted from other open-source projects are credited in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The code is under the GNU General Public License, version 3; see
+[LICENSE](LICENSE). Versions up to 0.9.0-beta.3 were released under the MIT
+licence. Code and techniques adapted from other open-source projects are
+credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 To build the mod from source, see [docs/DEVELOPING.md](docs/DEVELOPING.md).

@@ -3,14 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using WorldEngine.Core.Geometry;
 using WorldEngine.Core.Import;
 using WorldEngine.Core.Roads;
-using WorldEngine.Core.Transport;
-using WorldEngine.Core.Transport.Topology;
 
 namespace WorldEngine.Core.Tests
 {
@@ -236,7 +233,7 @@ namespace WorldEngine.Core.Tests
                 Console.WriteLine("raised road pieces: " + plan.Submissions.Count(s => s.Level > 0));
                 ShortDeadEndSummary(report);
                 Drivability.Result r = Drivability.Analyze(net, attributeOds: Environment.GetEnvironmentVariable("WORLDENGINE_DRIVABILITY_TOTALS") != "1",
-                    attributeJoins: !summaryOnly);
+                    attributeJoins: !summaryOnly, routeTrace: Environment.GetEnvironmentVariable("WORLDENGINE_ROUTE_TRACE"));
                 Console.WriteLine(FormattableString.Invariant($"Highway OD pairs lost {r.HighwayOdLost}"));
                 if (Environment.GetEnvironmentVariable("WORLDENGINE_HIGHWAY_DIAGNOSE") == "1")
                     foreach (var reason in net.Reasons.Where(p => p.Value.Outcome == Outcome.Skipped &&
@@ -563,7 +560,7 @@ namespace WorldEngine.Core.Tests
             if (cleanup.Line != null) Console.WriteLine(cleanup.Line);
             RoadsPlan plan = result.Plan.Roads ?? throw new Exception("roads not planned for " + place.Name + ": "
                 + result.Report.Layers.Single(l => l.Layer == Layer.Roads).Entries.LastOrDefault()?.Reason);
-            Drivability.Net net = FromPlan(plan, result, catalogue);
+            Drivability.Net net = Drivability.FromPlan(plan, result, catalogue);
             net.HalfSize = place.MapSizeMetres / 2d;
             return (net, result, request);
         }
@@ -573,64 +570,6 @@ namespace WorldEngine.Core.Tests
         {
             public string? Line;
             public void Report(string value) { if (value.StartsWith("Roads: clean-up", StringComparison.Ordinal)) Line = value; if (value.StartsWith("Roads: shaped junctions", StringComparison.Ordinal)) Console.WriteLine(value); }
-        }
-
-        private static readonly Regex FeatureSource = new Regex(@"^road (\S+)", RegexOptions.Compiled);
-
-        /// <summary>The drivability inputs from a planned place: the plan's source graph and its final pieces.</summary>
-        internal static Drivability.Net FromPlan(RoadsPlan plan, ImportResult result, RoadCatalogue catalogue)
-        {
-            CanonicalTransportGraph graph = plan.SourceGraph ?? throw new Exception("no source graph");
-            MapCoordinateContext context = plan.SourceContext!;
-            RoadPoint P(LocalCoordinate l) { Cs2HorizontalCoordinate c = context.LocalToCS2(l); return new RoadPoint(c.X, c.Z); }
-            var net = new Drivability.Net();
-            foreach (TransportGraphNode n in graph.Nodes) net.OsmNodes[n.StableId] = P(n.Coordinate);
-            string prefix = plan.Source == RoadSource.MapTiles ? "tiles:road:" : "osm:way:";
-            foreach (TransportGraphEdge e in graph.Edges)
-            {
-                string highway = e.Classification.StartsWith("highway:", StringComparison.Ordinal) ? e.Classification.Substring(8) : e.Classification;
-                string source = prefix + e.SourceWayId.ToString(CultureInfo.InvariantCulture);
-                int oneWay = e.Oneway == TransportOnewayDirection.Forward ? 1 : e.Oneway == TransportOnewayDirection.Reverse ? -1
-                    : e.Oneway == TransportOnewayDirection.Unspecified && highway == "motorway" ? 1 : 0;
-                var line = e.Shape.Select(s => P(s.Coordinate)).ToArray();
-                line[0] = net.OsmNodes[e.FromNodeId]; line[line.Length - 1] = net.OsmNodes[e.ToNodeId];
-                net.OsmEdges.Add(new Drivability.OsmEdge
-                {
-                    Id = e.StableId, SourceId = source, From = e.FromNodeId, To = e.ToNodeId, Line = line, OneWay = oneWay, Highway = highway,
-                    Level = plan.SourceLevels.TryGetValue(source, out int level) ? level : 0, Name = RoadNamesReport.StreetName(e.PrimaryName, e.Reference)
-                });
-            }
-            var types = catalogue.Types.GroupBy(t => t.PrefabId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-            TerrainPlan? terrain = result.Plan.Terrain;
-            foreach (RoadSubmission s in plan.Submissions)
-            {
-                const int steps = 16;
-                var line = new RoadPoint[steps + 1];
-                var heights = new double[steps + 1];
-                for (int i = 0; i <= steps; i++)
-                {
-                    double t = i / (double)steps, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-                    line[i] = new RoadPoint(a * s.Start.X + b * s.Control1.X + c * s.Control2.X + d * s.End.X, a * s.Start.Z + b * s.Control1.Z + c * s.Control2.Z + d * s.End.Z);
-                    heights[i] = s.Level != 0 ? s.HeightAt(t) : (terrain?.HeightAt(line[i].X, line[i].Z) ?? 0) + s.StartElevationMetres + (s.EndElevationMetres - s.StartElevationMetres) * t;
-                }
-                net.Pieces.Add(new Drivability.Piece
-                {
-                    SourceId = s.SourceId, Name = s.Name, Start = s.StartEndpoint, End = s.EndEndpoint, Line = line, Heights = heights,
-                    OneWay = types.TryGetValue(s.PrefabId, out RoadType? type) && type.OneWay, Level = s.Level, Prefab = s.PrefabId
-                });
-            }
-            foreach (ReportEntry e in result.Report.Layers.Single(l => l.Layer == Layer.Roads).Entries)
-            {
-                Match m = FeatureSource.Match(e.Feature);
-                if (!m.Success) continue;
-                net.Reasons[m.Groups[1].Value] = net.Reasons.TryGetValue(m.Groups[1].Value, out var old) ? (old.Outcome, old.Reason + "; " + e.Reason) : (e.Outcome, e.Reason);
-            }
-            // Ends on the map border (outside connections) are not dead ends either.
-            var border = new HashSet<string>(plan.OutsideConnections.Select(c => c.Endpoint), StringComparer.Ordinal);
-            var edgeEnds = new HashSet<string>(plan.MapEdgeEnds.Select(e => e.Endpoint), StringComparer.Ordinal);
-            Func<string, bool> baseRule = net.MapEdge;
-            net.MapEdge = id => baseRule(id) || edgeEnds.Contains(id) || border.Contains(id);
-            return net;
         }
 
         /// <summary>The recording, with one Overpass road answer from a file for any Overpass request it lacks.</summary>

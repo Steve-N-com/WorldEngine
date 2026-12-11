@@ -7,6 +7,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using WorldEngine.Core.Geometry;
 using WorldEngine.Core.Providers.Copernicus;
+using WorldEngine.Core.Providers.Core;
+using WorldEngine.Core.Providers.National;
 using WorldEngine.Core.Providers.Networking;
 using WorldEngine.Core.Providers.USGS;
 using WorldEngine.Core.Terrain;
@@ -16,6 +18,8 @@ namespace WorldEngine.Core.Import
     /// <summary>
     /// Plans the playable-area heightmap from the best elevation source for the place: USGS 3DEP
     /// where it covers the map, otherwise Copernicus GLO-30, then GLO-90 worldwide.
+    /// Japan and the Netherlands use national lidar for playable heights by default, with Copernicus heights
+    /// filling coverage gaps; gaps in the Dutch AHN are filled as <see cref="NationalTerrain.FillAhnGaps"/> describes.
     /// </summary>
     internal static class TerrainLayer
     {
@@ -26,76 +30,170 @@ namespace WorldEngine.Core.Import
         public static async Task<TerrainPlan?> PlanAsync(ImportRequest request, MapCoordinateContext context, ISourceData source, IProgress<string>? progress, List<ReportEntry> report, CancellationToken token, WaterLayer? water = null)
         {
             var failures = new List<string>();
-            var attempts = new List<KeyValuePair<string, Func<Task<SampledElevation>>>>();
-            if (new Usgs3DepTerrainProvider().Descriptor.Coverage.Covers(context.AreaOfInterest))
-                attempts.Add(Attempt("USGS 3DEP", () => FromUsgs(context, source, progress, token)));
-            attempts.Add(Attempt("Copernicus GLO-30", () => FromCopernicus(CopernicusDemVariant.Glo30, context, source, progress, token)));
-            attempts.Add(Attempt("Copernicus GLO-90", () => FromCopernicus(CopernicusDemVariant.Glo90, context, source, progress, token)));
+            var nationalCandidates = request.PreferNationalLidar == false
+                ? Array.Empty<ProviderDescriptor>()
+                : NationalTerrain.ForArea(context.AreaOfInterest, includePreviews: request.PreferNationalLidar == true).ToArray();
+            var nationalFailures = new List<string>();
+            string? nationalIssue = null;
+            string? nationalSource = null;
+            float[]? partial = null;
+            bool blendAhnGaps = false;
+            double nationalSpacing = 0;
+            SampledElevation? elevation = null;
 
-            foreach (KeyValuePair<string, Func<Task<SampledElevation>>> attempt in attempts)
+            foreach (ProviderDescriptor national in nationalCandidates)
             {
-                SampledElevation elevation;
+                string name = NationalTerrain.Name(national);
                 try
                 {
-                    using (PlanTiming.Time("Terrain", attempt.Key + " elevation"))
-                        elevation = await attempt.Value().ConfigureAwait(false);
+                    using var nationalStep = PlanTiming.Time("Terrain", name + " elevation");
+                    var (raster, tileIssue) = await NationalTerrain.ReadAsync(national, context, source, progress, token).ConfigureAwait(false);
+                    progress?.Report("Terrain: sampling " + name + " heights onto the map grid");
+                    var (values, missing, _, _) = new TerrainSampler().ReadSamples(context, raster, Resolution, Resolution,
+                        TerrainResamplingKernel.Bilinear, token);
+                    if (missing == values.Length)
+                    {
+                        nationalFailures.Add(name + " has no elevation coverage on this map" +
+                            (tileIssue == null ? "" : " (" + tileIssue + ")"));
+                        continue;
+                    }
+                    nationalSource = name + " (" + raster.Metadata.VerticalReference + ", resampled by WorldEngine from "
+                        + national.License.RequiredAttribution + ")";
+                    nationalSpacing = raster.Metadata.NominalResolutionMeters;
+                    if (missing == 0)
+                        elevation = new SampledElevation(NationalGrid(context, values), nationalSource, nationalSpacing, isBareEarth: true);
+                    else
+                    {
+                        partial = values;
+                        blendAhnGaps = national == NationalTerrain.Ahn;
+                        nationalIssue = name + " missing " + missing.ToString(CultureInfo.InvariantCulture) + " of "
+                            + values.Length.ToString(CultureInfo.InvariantCulture) + " playable height samples";
+                    }
+                    if (nationalIssue != null && tileIssue != null) nationalIssue += " (" + tileIssue + ")";
+                    break;
                 }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    failures.Add(ex is SourceUnavailableException ? ex.Message : attempt.Key + ": " + ex.Message);
-                    continue;
-                }
-
-                TerrainGrid playable = elevation.Grid;
-                // Kept for the cuttings of motorways that smoothing fills in (Cuttings, Roads Layer).
-                TerrainGrid unsmoothed = playable;
-                var step = PlanTiming.Time("Terrain", "smoothing and sea floor");
-                if (request.Smoothing != Smoothing.Off)
-                {
-                    progress?.Report("Terrain: smoothing heights");
-                    playable = TerrainSmoothing.Apply(playable, request.Smoothing, elevation.SourceSpacingMetres * context.HorizontalScale);
-                }
-                // The ocean decides the coast when the water data could be downloaded; the sea floor
-                // is carved after smoothing so the shelf keeps its depth.
-                bool coastal = CoastDecision.IsCoastal(playable, water?.HasSea);
-                if (request.Smoothing == Smoothing.Strong && request.Includes(Layer.Water) && water?.HasSea == true)
-                {
-                    var light = TerrainSmoothing.Apply(unsmoothed, Smoothing.Light, elevation.SourceSpacingMetres * context.HorizontalScale);
-                    playable = water.KeepDrainageBanks(playable, light);
-                }
-                if (water != null) playable = water.ShapeTerrain(playable, progress);
-                step.Dispose();
-                var surroundingsReport = new List<ReportEntry>();
-                TerrainGrid? world;
-                using (PlanTiming.Time("Terrain", "surroundings"))
-                    world = await SurroundingsLayer.PlanAsync(request, playable, source, progress, surroundingsReport, token).ConfigureAwait(false);
-
-                using var fitStep = PlanTiming.Time("Terrain", "height fit");
-                progress?.Report("Terrain: fitting heights to the game's height range");
-                HeightFit fit = TerrainFit.Choose(playable, world, coastal, request.SeaLevelMetres);
-                water?.UseFit(fit);
-                report.Add(fit.IsSquashed
-                    ? new ReportEntry(Outcome.Approximated, Feature, elevation.Source + "; heights squashed by factor "
-                        + fit.Factor.ToString("0.###", CultureInfo.InvariantCulture) + " to fit the game's "
-                        + GameHeightRange.MaximumScaleMetres.ToString("0", CultureInfo.InvariantCulture) + " m height range")
-                    : new ReportEntry(Outcome.Built, Feature, elevation.Source));
-                report.AddRange(surroundingsReport);
-                SurroundingsPlan? surroundings = world == null ? null : new SurroundingsPlan(world.Width, world.GridSpacingMeters * (world.Width - 1),
-                    fit.EncodeR16(world), fit.HeightScaleMetres, fit.HeightOffsetMetres, SurroundingsLayer.SourceName);
-                var plan = new TerrainPlan(Resolution, playable.GridSpacingMeters, fit.EncodeR16(playable),
-                    fit.HeightScaleMetres, fit.HeightOffsetMetres, elevation.Source, surroundings);
-                if (request.Smoothing != Smoothing.Off && request.Includes(Layer.Roads)) plan.KeepUnsmoothed(fit.EncodeR16(unsmoothed));
-                return plan;
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception ex) { nationalFailures.Add(name + ": " + ex.Message); }
             }
 
-            report.Add(new ReportEntry(Outcome.Skipped, Feature,
-                "no elevation source could be used, so the terrain was left unchanged. " + string.Join(" ", failures)));
-            return null;
+            if (elevation == null)
+            {
+                if (nationalIssue == null && nationalFailures.Count > 0)
+                    nationalIssue = string.Join(". ", nationalFailures.Select(issue => issue.TrimEnd('.')));
+                var attempts = new List<KeyValuePair<string, Func<Task<SampledElevation>>>>();
+                if (nationalCandidates.Length == 0 && new Usgs3DepTerrainProvider().Descriptor.Coverage.Covers(context.AreaOfInterest))
+                    attempts.Add(Attempt("USGS 3DEP", () => FromUsgs(context, source, progress, token)));
+                attempts.Add(Attempt("Copernicus GLO-30", () => FromCopernicus(CopernicusDemVariant.Glo30, context, source, progress, token)));
+                attempts.Add(Attempt("Copernicus GLO-90", () => FromCopernicus(CopernicusDemVariant.Glo90, context, source, progress, token)));
+
+                foreach (KeyValuePair<string, Func<Task<SampledElevation>>> attempt in attempts)
+                {
+                    try
+                    {
+                        using (PlanTiming.Time("Terrain", attempt.Key + " elevation"))
+                            elevation = await attempt.Value().ConfigureAwait(false);
+                        break;
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception ex)
+                    {
+                        failures.Add(ex is SourceUnavailableException ? ex.Message : attempt.Key + ": " + ex.Message);
+                    }
+                }
+            }
+
+            if (elevation == null)
+            {
+                if (nationalIssue != null) failures.Insert(0, nationalIssue);
+                report.Add(new ReportEntry(Outcome.Skipped, Feature,
+                    "no elevation source could be used, so the terrain was left unchanged. " + string.Join(" ", failures)));
+                return null;
+            }
+
+            if (nationalIssue != null)
+                nationalIssue = nationalIssue.TrimEnd('.') + ". Used " + elevation.Source + " fallback";
+            if (partial != null)
+            {
+                if (blendAhnGaps)
+                {
+                    AhnGapFill filled;
+                    using (PlanTiming.Time("Terrain", "AHN gap fill"))
+                        filled = NationalTerrain.FillAhnGaps(partial, elevation.Grid, context.HorizontalScale,
+                            water?.WaterSamples(Resolution, elevation.Grid.GridSpacingMeters), token);
+                    nationalIssue += " (" + filled.Describe() + ")";
+                }
+                else
+                {
+                    FillNationalGaps(partial, elevation.Grid, token);
+                    nationalIssue += " (EGM2008 gap heights alongside the native national vertical datum)";
+                }
+                elevation = new SampledElevation(NationalGrid(context, partial), nationalSource + " + " + elevation.Source, nationalSpacing);
+            }
+
+            TerrainGrid playable = elevation.Grid;
+            // Kept for the cuttings of motorways that smoothing fills in (Cuttings, Roads Layer).
+            TerrainGrid unsmoothed = playable;
+            var step = PlanTiming.Time("Terrain", "smoothing and sea floor");
+            double sourceSpacing = elevation.SourceSpacingMetres * context.HorizontalScale;
+            // The global surface model can turn roofs and tree crowns into bumps on roads.
+            bool gentleLight = request.Smoothing == Smoothing.Light
+                && (elevation.IsBareEarth || TerrainSmoothing.HasBroadFlatGround(playable));
+            if (request.Smoothing != Smoothing.Off)
+            {
+                progress?.Report("Terrain: smoothing heights");
+                playable = request.Smoothing == Smoothing.Light && !gentleLight
+                    ? TerrainSmoothing.LightForDrainageBanks(playable, sourceSpacing)
+                    : TerrainSmoothing.Apply(playable, request.Smoothing, sourceSpacing);
+            }
+            // The ocean decides the coast when the water data could be downloaded; the sea floor
+            // is carved after smoothing so the shelf keeps its depth.
+            bool coastal = CoastDecision.IsCoastal(playable, water?.HasSea);
+            if ((request.Smoothing == Smoothing.Strong || gentleLight) && request.Includes(Layer.Water) && water?.HasSea == true)
+            {
+                var light = TerrainSmoothing.LightForDrainageBanks(unsmoothed, sourceSpacing);
+                playable = water.KeepDrainageBanks(playable, light, includeSea: gentleLight);
+            }
+            if (water != null) playable = water.ShapeTerrain(playable, progress);
+            step.Dispose();
+            var surroundingsReport = new List<ReportEntry>();
+            TerrainGrid? world;
+            using (PlanTiming.Time("Terrain", "surroundings"))
+                world = await SurroundingsLayer.PlanAsync(request, playable, coastal, source, progress, surroundingsReport, token).ConfigureAwait(false);
+
+            using var fitStep = PlanTiming.Time("Terrain", "height fit");
+            progress?.Report("Terrain: fitting heights to the game's height range");
+            HeightFit fit = TerrainFit.Choose(playable, world, coastal, request.SeaLevelMetres);
+            water?.UseFit(fit);
+            string reason = elevation.Source;
+            if (fit.IsSquashed)
+                reason += "; heights squashed by factor " + fit.Factor.ToString("0.###", CultureInfo.InvariantCulture)
+                    + " to fit the game's " + GameHeightRange.MaximumScaleMetres.ToString("0", CultureInfo.InvariantCulture) + " m height range";
+            if (nationalIssue != null) reason += ". " + nationalIssue;
+            report.Add(new ReportEntry(fit.IsSquashed || nationalIssue != null ? Outcome.Approximated : Outcome.Built, Feature, reason));
+            report.AddRange(surroundingsReport);
+            SurroundingsPlan? surroundings = world == null ? null : new SurroundingsPlan(world.Width, world.GridSpacingMeters * (world.Width - 1),
+                fit.EncodeR16(world), fit.HeightScaleMetres, fit.HeightOffsetMetres, SurroundingsLayer.SourceName);
+            var plan = new TerrainPlan(Resolution, playable.GridSpacingMeters, fit.EncodeR16(playable),
+                fit.HeightScaleMetres, fit.HeightOffsetMetres, elevation.Source, surroundings);
+            if (request.Smoothing != Smoothing.Off && request.Includes(Layer.Roads)) plan.KeepUnsmoothed(fit.EncodeR16(unsmoothed));
+            return plan;
         }
+
+        private static void FillNationalGaps(float[] national, TerrainGrid fallback, CancellationToken token)
+        {
+            for (int row = 0; row < Resolution; row++)
+            {
+                token.ThrowIfCancellationRequested();
+                for (int col = 0; col < Resolution; col++)
+                {
+                    int i = row * Resolution + col;
+                    if (float.IsNaN(national[i])) national[i] = fallback[row, col];
+                }
+            }
+        }
+
+        private static TerrainGrid NationalGrid(MapCoordinateContext context, float[] values) =>
+            new TerrainGrid(Resolution, Resolution, context.GeometryProfile.Cs2WidthMeters / (Resolution - 1), values);
 
         private static async Task<SampledElevation> FromUsgs(MapCoordinateContext context, ISourceData source, IProgress<string>? progress, CancellationToken token)
         {
@@ -107,6 +205,9 @@ namespace WorldEngine.Core.Import
             Usgs3DepCatalogMetadata catalog;
             using (Stream s = (await Fetch(name, plan.CatalogRequest, source, token).ConfigureAwait(false)).OpenRead())
                 catalog = Usgs3DepTerrainProvider.ParseCatalog(s);
+            // Issue #7: the policy box reaches past the data (Hokkaido lies in it); no dataset under the map means no 3DEP heights.
+            if (catalog.DatasetIds.Count == 0 && catalog.Sources.Count == 0 && catalog.VerticalDatums.Count == 0)
+                throw new SourceUnavailableException(name + ": no 3DEP elevation data under the map.");
 
             var metadata = new TerrainSourceMetadata("usgs", "3dep-dynamic", Usgs3DepTerrainProvider.DatasetVersion, TerrainSourceCrs.Epsg3857,
                 catalog.VerticalReferenceLabel, "metres", Math.Max(0.001, plan.NominalGroundPixelSpacingMeters), "USGS tiled exportImage");
@@ -149,7 +250,7 @@ namespace WorldEngine.Core.Import
             using var step = PlanTiming.Time("Terrain", name + " sampling");
             TerrainRaster raster = mosaic.Build();
             TerrainSamplingResult sampled = new TerrainSampler().Sample(context, raster, Resolution, Resolution, RepairRadius, TerrainResamplingKernel.BoundedCatmullRom, token);
-            return new SampledElevation(sampled.Grid, name + " (" + catalog.VerticalReferenceLabel + ")", plan.NominalGroundPixelSpacingMeters);
+            return new SampledElevation(sampled.Grid, name + " (" + catalog.VerticalReferenceLabel + ")", plan.NominalGroundPixelSpacingMeters, isBareEarth: true);
         }
 
         private static async Task<SampledElevation> FromCopernicus(CopernicusDemVariant variant, MapCoordinateContext context, ISourceData source, IProgress<string>? progress, CancellationToken token)
@@ -200,9 +301,16 @@ namespace WorldEngine.Core.Import
 
         private sealed class SampledElevation
         {
-            public SampledElevation(TerrainGrid grid, string source, double sourceSpacingMetres) { Grid = grid; Source = source; SourceSpacingMetres = sourceSpacingMetres; }
+            public SampledElevation(TerrainGrid grid, string source, double sourceSpacingMetres, bool isBareEarth = false)
+            {
+                Grid = grid;
+                Source = source;
+                SourceSpacingMetres = sourceSpacingMetres;
+                IsBareEarth = isBareEarth;
+            }
             public TerrainGrid Grid { get; }
             public string Source { get; }
+            public bool IsBareEarth { get; }
             /// <summary>Size of one source pixel in real metres.</summary>
             public double SourceSpacingMetres { get; }
         }

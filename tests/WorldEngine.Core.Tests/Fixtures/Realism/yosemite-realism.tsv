@@ -1,0 +1,339 @@
+version	realism-score/4
+place	yosemite
+date	2026-12-08
+plan_fingerprint	bf3f25614b49d1d9 (3895265 values)
+truth_hash	4460281c6030b7a337fdd4230c082981ff4307c377ed6b6761a7998157d34146
+reference	fidelity to recorded OpenStreetMap and ESA WorldCover 2021
+place_score	96.728742
+layer_table	layer	score	weight	status	excused_share	truth_hash	reason
+layer_score	Roads	97.394341	40	Scored	0	441fc4cdcc8911f1537a20f0502ba99a370e6adb7ee528f362c8dbf12761e055
+layer_score	Water	16.239078	25	TinyTruth	0.212818	36f3bf0266ae41a74fac42e7092bc789e8c6f59de36fdbc5333bfbfa32362df4	recorded water is under 0.5% of the playable interior
+layer_score	Trees	94.881841	25	Scored	0	a67bd8e97cf5aa75d5a09b2b9f68175d4a44f7ee8f7150a33201f6c3a186adce
+layer_score	Ground	98.683599	10	Scored	0	cb9fa6524f398419683d360c107a9e92bd1e1946ccf50778e94d852cd2147630
+layer_metric	Roads	topology_factor	0.988906
+layer_metric	Water	deferred_cells	0
+layer_metric	Water	dry_channel_cells	4858
+layer_metric	Water	dry_channels	36
+layer_metric	Water	excused_game_limit_cells	4858
+layer_metric	Water	failed_cells	15051
+layer_metric	Water	inland_area_ratio	3.56048
+layer_metric	Water	inland_iou	0.162391
+layer_metric	Water	inland_planned_m2	1630700
+layer_metric	Water	inland_truth_m2	458000
+layer_metric	Water	matched_cells	2918
+layer_metric	Water	sea_area_ratio	n/a
+layer_metric	Water	sea_iou	n/a
+layer_metric	Water	sea_planned_m2	0
+layer_metric	Water	sea_truth_m2	0
+layer_metric	Water	source_gap_cells	0
+layer_metric	Water	source_waterway_lines	325
+layer_metric	Water	truth_share	0.002255
+layer_note	Water	Water area uses OSM polygons. Waterway centre lines do not establish area; dry channels are reported separately from wet-cell overlap.
+layer_note	Water	34 dry-channel report entries — carved as a dry channel 1.5 m deep; CS2 water cannot hold a stream this small (only named creeks at least 1000 m long and streams joining two water areas get water)
+layer_note	Water	Stream Snow Creek — a mountain torrent: CS2 water cannot run down a slope this steep, it pools on the way and floods the valley below: carved as a dry channel
+layer_metric	Trees	deferred_cells	0
+layer_metric	Trees	excused_game_limit_cells	0
+layer_metric	Trees	failed_cells	393
+layer_metric	Trees	known_sample_share	1
+layer_metric	Trees	mapped_additions	25
+layer_metric	Trees	matched_cells	19771
+layer_metric	Trees	mean_absolute_error	0.051182
+layer_metric	Trees	orchard_additions	0
+layer_metric	Trees	park_additions	0
+layer_metric	Trees	pearson_correlation	0.978716
+layer_metric	Trees	scatter_retained	1
+layer_metric	Trees	source_gap_cells	0
+layer_metric	Trees	trees_omitted_by_cap	0
+layer_metric	Trees	truth_tree_fraction	0.634781
+layer_metric	Trees	wooded_cell_iou	0.97309
+layer_note	Trees	Tree score uses mean absolute cover error. Cell counts use at least 30% cover to mark woodland. The density cap is corrected at the measured scatter-retention rate.
+layer_note	Trees	Mapped trees inside recorded cover represent the area kept clear for them in the scatter plan.
+layer_metric	Ground	bare_agreement	0.991749
+layer_metric	Ground	bare_matched_cells	944893
+layer_metric	Ground	bare_truth_cells	952754
+layer_metric	Ground	built_agreement	0.82977
+layer_metric	Ground	built_matched_cells	1048
+layer_metric	Ground	built_truth_cells	1263
+layer_metric	Ground	cell_metres	7
+layer_metric	Ground	class_agreement	0.986836
+layer_metric	Ground	crop_agreement	n/a
+layer_metric	Ground	crop_matched_cells	0
+layer_metric	Ground	crop_truth_cells	0
+layer_metric	Ground	deferred_cells	15627
+layer_metric	Ground	excused_game_limit_cells	0
+layer_metric	Ground	failed_cells	54363
+layer_metric	Ground	forest_agreement	0.987236
+layer_metric	Ground	forest_matched_cells	2439924
+layer_metric	Ground	forest_truth_cells	2471471
+layer_metric	Ground	grass_agreement	0.979068
+layer_metric	Ground	grass_matched_cells	689441
+layer_metric	Ground	grass_truth_cells	704181
+layer_metric	Ground	matched_cells	4075306
+layer_metric	Ground	source_gap_cells	0
+layer_note	Ground	#106: agreement measures the planned ground class. Built-up cells agree when left unpainted as intended or when the plan assigns Town paint.
+layer_note	Ground	#106: water, snow and wetland are outside the five scored ground classes.
+road_class	recall	precision	median_offset_m	p95_offset_m	truth_m	planned_m	matched_m	excused_game_limit_m	deferred_m	source_gap_m	failed_m	excused_share
+motorway/trunk	n/a	n/a	n/a	n/a	0	0	0	0	0	0	0	n/a
+primary/secondary	1	1	0.287593	1.316234	12687.439215	12717.93109	12687.439215	0	0	0	0	0
+local	1	1	0.235853	1.770516	42332.690415	41837.037213	42332.690415	0	0	0	0	0
+paths	0.96309	1	0.222468	1.362613	231045.608815	218730.608641	222517.814488	0	0	0	8527.794327	0
+lost_edges	1
+drivability_lost_edges	1
+unexpected_joins	2
+lost_highway_routes	0
+short_road_count	253
+short_road	class	source_id	edge_id	metres
+short_road	primary/secondary	osm:way:1084081856	osm:way:1084081856:part:000001	10.097041
+short_road	primary/secondary	osm:way:1084081860	osm:way:1084081860:part:000000	11.078824
+short_road	primary/secondary	osm:way:1349723282	osm:way:1349723282:part:000000	15.671755
+short_road	primary/secondary	osm:way:1349723283	osm:way:1349723283:part:000000	14.701292
+short_road	primary/secondary	osm:way:399542203	osm:way:399542203:part:000001	8.698793
+short_road	primary/secondary	osm:way:520663254	osm:way:520663254:part:000001	8.576476
+short_road	local	osm:way:1002180309	osm:way:1002180309:part:000000	11.453331
+short_road	local	osm:way:10422791	osm:way:10422791:part:000000	14.610412
+short_road	local	osm:way:10424289	osm:way:10424289:part:000000	15.013996
+short_road	local	osm:way:10431648	osm:way:10431648:part:000004	5.634351
+short_road	local	osm:way:1084356439	osm:way:1084356439:part:000000	10.776352
+short_road	local	osm:way:1084374782	osm:way:1084374782:part:000000	9.575212
+short_road	local	osm:way:1268084715	osm:way:1268084715:part:000000	10.756273
+short_road	local	osm:way:136708781	osm:way:136708781:part:000001	3.237175
+short_road	local	osm:way:1448172016	osm:way:1448172016:part:000000	13.626303
+short_road	local	osm:way:1448172020	osm:way:1448172020:part:000000	9.158992
+short_road	local	osm:way:1509319581	osm:way:1509319581:part:000000	6.794755
+short_road	local	osm:way:164049203	osm:way:164049203:part:000002	5.509622
+short_road	local	osm:way:193057621	osm:way:193057621:part:000008	12.350998
+short_road	local	osm:way:193057631	osm:way:193057631:part:000001	12.342301
+short_road	local	osm:way:220383363	osm:way:220383363:part:000000	12.393771
+short_road	local	osm:way:220383363	osm:way:220383363:part:000003	13.345677
+short_road	local	osm:way:220383365	osm:way:220383365:part:000003	10.226054
+short_road	local	osm:way:220383365	osm:way:220383365:part:000004	11.422644
+short_road	local	osm:way:302331395	osm:way:302331395:part:000000	15.800357
+short_road	local	osm:way:485691511	osm:way:485691511:part:000000	10.160945
+short_road	local	osm:way:485868447	osm:way:485868447:part:000001	15.197656
+short_road	local	osm:way:485868450	osm:way:485868450:part:000003	10.543094
+short_road	local	osm:way:485868450	osm:way:485868450:part:000006	14.577148
+short_road	local	osm:way:485868450	osm:way:485868450:part:000010	6.749143
+short_road	local	osm:way:730077984	osm:way:730077984:part:000000	15.741943
+short_road	local	osm:way:760043138	osm:way:760043138:part:000000	13.74346
+short_road	local	osm:way:961747105	osm:way:961747105:part:000001	8.828551
+short_road	local	osm:way:961747105	osm:way:961747105:part:000002	9.911746
+short_road	paths	osm:way:1033005768	osm:way:1033005768:part:000000	14.658125
+short_road	paths	osm:way:1035237742	osm:way:1035237742:part:000000	2.683959
+short_road	paths	osm:way:1035250316	osm:way:1035250316:part:000000	7.299499
+short_road	paths	osm:way:1035250317	osm:way:1035250317:part:000000	4.462291
+short_road	paths	osm:way:1035250317	osm:way:1035250317:part:000001	14.924383
+short_road	paths	osm:way:1035250318	osm:way:1035250318:part:000000	6.114496
+short_road	paths	osm:way:1059388224	osm:way:1059388224:part:000000	13.173877
+short_road	paths	osm:way:1061779921	osm:way:1061779921:part:000000	10.162397
+short_road	paths	osm:way:1084374789	osm:way:1084374789:part:000000	5.740267
+short_road	paths	osm:way:1084395446	osm:way:1084395446:part:000000	7.057311
+short_road	paths	osm:way:1084395449	osm:way:1084395449:part:000000	9.740765
+short_road	paths	osm:way:1084395452	osm:way:1084395452:part:000000	9.507454
+short_road	paths	osm:way:1085020436	osm:way:1085020436:part:000003	7.903912
+short_road	paths	osm:way:1085020437	osm:way:1085020437:part:000000	14.761961
+short_road	paths	osm:way:1085023861	osm:way:1085023861:part:000000	12.869305
+short_road	paths	osm:way:1219555528	osm:way:1219555528:part:000000	8.723448
+short_road	paths	osm:way:1219555530	osm:way:1219555530:part:000000	3.843824
+short_road	paths	osm:way:1219555530	osm:way:1219555530:part:000001	3.846458
+short_road	paths	osm:way:1219555530	osm:way:1219555530:part:000002	4.347623
+short_road	paths	osm:way:1268084695	osm:way:1268084695:part:000000	10.773571
+short_road	paths	osm:way:1268084695	osm:way:1268084695:part:000002	6.612693
+short_road	paths	osm:way:1268084696	osm:way:1268084696:part:000001	9.465798
+short_road	paths	osm:way:1268084697	osm:way:1268084697:part:000000	8.507383
+short_road	paths	osm:way:1268084698	osm:way:1268084698:part:000000	2.001096
+short_road	paths	osm:way:1268084699	osm:way:1268084699:part:000000	1.93753
+short_road	paths	osm:way:1268084700	osm:way:1268084700:part:000000	2.269597
+short_road	paths	osm:way:1268084700	osm:way:1268084700:part:000001	5.019772
+short_road	paths	osm:way:1268084700	osm:way:1268084700:part:000002	3.24541
+short_road	paths	osm:way:1268084701	osm:way:1268084701:part:000000	2.126218
+short_road	paths	osm:way:1268084701	osm:way:1268084701:part:000001	4.599487
+short_road	paths	osm:way:1268084701	osm:way:1268084701:part:000002	3.150089
+short_road	paths	osm:way:1268084702	osm:way:1268084702:part:000000	2.425961
+short_road	paths	osm:way:1268084702	osm:way:1268084702:part:000001	6.446333
+short_road	paths	osm:way:1268084702	osm:way:1268084702:part:000002	7.507024
+short_road	paths	osm:way:1268084703	osm:way:1268084703:part:000000	2.58533
+short_road	paths	osm:way:1268301877	osm:way:1268301877:part:000001	1.788161
+short_road	paths	osm:way:1268301878	osm:way:1268301878:part:000000	10.10164
+short_road	paths	osm:way:1300135687	osm:way:1300135687:part:000000	1.978901
+short_road	paths	osm:way:1300135690	osm:way:1300135690:part:000000	8.556396
+short_road	paths	osm:way:1305764703	osm:way:1305764703:part:000000	5.514518
+short_road	paths	osm:way:1358690576	osm:way:1358690576:part:000000	9.610575
+short_road	paths	osm:way:1358690577	osm:way:1358690577:part:000000	7.394502
+short_road	paths	osm:way:1448172010	osm:way:1448172010:part:000000	10.254877
+short_road	paths	osm:way:1448172014	osm:way:1448172014:part:000000	11.846663
+short_road	paths	osm:way:1448172018	osm:way:1448172018:part:000000	6.514622
+short_road	paths	osm:way:147215582	osm:way:147215582:part:000000	8.42382
+short_road	paths	osm:way:1509319583	osm:way:1509319583:part:000000	9.075116
+short_road	paths	osm:way:159289417	osm:way:159289417:part:000000	8.482639
+short_road	paths	osm:way:159289417	osm:way:159289417:part:000002	10.909961
+short_road	paths	osm:way:159289417	osm:way:159289417:part:000004	14.594325
+short_road	paths	osm:way:159289426	osm:way:159289426:part:000000	6.190575
+short_road	paths	osm:way:162322279	osm:way:162322279:part:000000	8.521882
+short_road	paths	osm:way:162322280	osm:way:162322280:part:000000	14.381022
+short_road	paths	osm:way:162322280	osm:way:162322280:part:000005	13.194957
+short_road	paths	osm:way:162322281	osm:way:162322281:part:000001	6.196021
+short_road	paths	osm:way:162322292	osm:way:162322292:part:000000	12.161968
+short_road	paths	osm:way:162322293	osm:way:162322293:part:000000	4.557737
+short_road	paths	osm:way:162322293	osm:way:162322293:part:000001	6.214253
+short_road	paths	osm:way:162322293	osm:way:162322293:part:000002	4.84173
+short_road	paths	osm:way:162322296	osm:way:162322296:part:000004	11.701315
+short_road	paths	osm:way:162322297	osm:way:162322297:part:000003	9.161922
+short_road	paths	osm:way:162322297	osm:way:162322297:part:000008	9.587524
+short_road	paths	osm:way:162322297	osm:way:162322297:part:000010	9.941473
+short_road	paths	osm:way:162322297	osm:way:162322297:part:000011	7.474111
+short_road	paths	osm:way:162322302	osm:way:162322302:part:000000	13.887689
+short_road	paths	osm:way:162322307	osm:way:162322307:part:000006	10.952948
+short_road	paths	osm:way:162322307	osm:way:162322307:part:000022	6.165537
+short_road	paths	osm:way:162322307	osm:way:162322307:part:000023	8.715711
+short_road	paths	osm:way:162322317	osm:way:162322317:part:000000	8.063169
+short_road	paths	osm:way:162322357	osm:way:162322357:part:000001	8.941737
+short_road	paths	osm:way:162322363	osm:way:162322363:part:000000	13.39919
+short_road	paths	osm:way:162322364	osm:way:162322364:part:000000	14.470248
+short_road	paths	osm:way:162322381	osm:way:162322381:part:000002	9.99452
+short_road	paths	osm:way:162322398	osm:way:162322398:part:000002	4.561445
+short_road	paths	osm:way:162322456	osm:way:162322456:part:000000	7.500309
+short_road	paths	osm:way:162322569	osm:way:162322569:part:000001	15.230046
+short_road	paths	osm:way:162322622	osm:way:162322622:part:000000	11.477562
+short_road	paths	osm:way:162322632	osm:way:162322632:part:000000	14.429896
+short_road	paths	osm:way:162322644	osm:way:162322644:part:000000	6.179194
+short_road	paths	osm:way:162322655	osm:way:162322655:part:000000	7.040471
+short_road	paths	osm:way:162322655	osm:way:162322655:part:000001	8.33128
+short_road	paths	osm:way:162322658	osm:way:162322658:part:000000	11.376393
+short_road	paths	osm:way:162322684	osm:way:162322684:part:000002	2.342098
+short_road	paths	osm:way:162322706	osm:way:162322706:part:000000	8.468908
+short_road	paths	osm:way:162322812	osm:way:162322812:part:000000	10.140952
+short_road	paths	osm:way:162384000	osm:way:162384000:part:000000	10.815345
+short_road	paths	osm:way:162802156	osm:way:162802156:part:000000	8.595791
+short_road	paths	osm:way:162802486	osm:way:162802486:part:000000	6.667952
+short_road	paths	osm:way:162802486	osm:way:162802486:part:000002	3.879951
+short_road	paths	osm:way:189743983	osm:way:189743983:part:000004	11.122
+short_road	paths	osm:way:193057620	osm:way:193057620:part:000003	7.52983
+short_road	paths	osm:way:193057620	osm:way:193057620:part:000004	7.388627
+short_road	paths	osm:way:193057620	osm:way:193057620:part:000005	13.752898
+short_road	paths	osm:way:193057628	osm:way:193057628:part:000001	10.916656
+short_road	paths	osm:way:193057629	osm:way:193057629:part:000001	12.92116
+short_road	paths	osm:way:193057634	osm:way:193057634:part:000002	11.53199
+short_road	paths	osm:way:193057635	osm:way:193057635:part:000002	8.245386
+short_road	paths	osm:way:193057635	osm:way:193057635:part:000003	8.388128
+short_road	paths	osm:way:193057635	osm:way:193057635:part:000004	9.784705
+short_road	paths	osm:way:24601883	osm:way:24601883:part:000001	15.660827
+short_road	paths	osm:way:288538072	osm:way:288538072:part:000000	4.287273
+short_road	paths	osm:way:288538072	osm:way:288538072:part:000001	7.560136
+short_road	paths	osm:way:288539290	osm:way:288539290:part:000000	11.756593
+short_road	paths	osm:way:289320233	osm:way:289320233:part:000001	9.269868
+short_road	paths	osm:way:291541695	osm:way:291541695:part:000000	15.675815
+short_road	paths	osm:way:291541697	osm:way:291541697:part:000002	12.355751
+short_road	paths	osm:way:291541699	osm:way:291541699:part:000000	8.959075
+short_road	paths	osm:way:291541699	osm:way:291541699:part:000001	15.172439
+short_road	paths	osm:way:291542509	osm:way:291542509:part:000000	8.487244
+short_road	paths	osm:way:291542509	osm:way:291542509:part:000001	13.057296
+short_road	paths	osm:way:291542509	osm:way:291542509:part:000002	11.906404
+short_road	paths	osm:way:291543270	osm:way:291543270:part:000000	8.781791
+short_road	paths	osm:way:291543272	osm:way:291543272:part:000000	3.590637
+short_road	paths	osm:way:291543273	osm:way:291543273:part:000000	3.365456
+short_road	paths	osm:way:291543275	osm:way:291543275:part:000000	6.048921
+short_road	paths	osm:way:291543275	osm:way:291543275:part:000002	5.887552
+short_road	paths	osm:way:291543276	osm:way:291543276:part:000000	2.669468
+short_road	paths	osm:way:291543276	osm:way:291543276:part:000001	8.838284
+short_road	paths	osm:way:291543276	osm:way:291543276:part:000002	4.590399
+short_road	paths	osm:way:291543276	osm:way:291543276:part:000004	4.157408
+short_road	paths	osm:way:291543922	osm:way:291543922:part:000000	8.861551
+short_road	paths	osm:way:291543922	osm:way:291543922:part:000001	15.172624
+short_road	paths	osm:way:291543923	osm:way:291543923:part:000001	6.25741
+short_road	paths	osm:way:291544076	osm:way:291544076:part:000000	9.668545
+short_road	paths	osm:way:291544076	osm:way:291544076:part:000002	15.568977
+short_road	paths	osm:way:291544078	osm:way:291544078:part:000001	2.068664
+short_road	paths	osm:way:291544078	osm:way:291544078:part:000002	9.314626
+short_road	paths	osm:way:291544079	osm:way:291544079:part:000000	4.860822
+short_road	paths	osm:way:291544079	osm:way:291544079:part:000001	15.476927
+short_road	paths	osm:way:291544079	osm:way:291544079:part:000003	15.267235
+short_road	paths	osm:way:291544079	osm:way:291544079:part:000004	13.240198
+short_road	paths	osm:way:291544412	osm:way:291544412:part:000000	13.906284
+short_road	paths	osm:way:291544412	osm:way:291544412:part:000001	2.112814
+short_road	paths	osm:way:291544414	osm:way:291544414:part:000000	10.770312
+short_road	paths	osm:way:291544414	osm:way:291544414:part:000001	4.530847
+short_road	paths	osm:way:291544414	osm:way:291544414:part:000002	5.451748
+short_road	paths	osm:way:291544414	osm:way:291544414:part:000004	2.432973
+short_road	paths	osm:way:291544776	osm:way:291544776:part:000000	10.126617
+short_road	paths	osm:way:291544778	osm:way:291544778:part:000000	3.193846
+short_road	paths	osm:way:291544778	osm:way:291544778:part:000002	8.4472
+short_road	paths	osm:way:291680477	osm:way:291680477:part:000000	10.99888
+short_road	paths	osm:way:291689115	osm:way:291689115:part:000000	2.328469
+short_road	paths	osm:way:291689116	osm:way:291689116:part:000000	5.650975
+short_road	paths	osm:way:291689117	osm:way:291689117:part:000000	4.666164
+short_road	paths	osm:way:30097589	osm:way:30097589:part:000000	11.971229
+short_road	paths	osm:way:302308024	osm:way:302308024:part:000000	13.041237
+short_road	paths	osm:way:302308026	osm:way:302308026:part:000002	10.823436
+short_road	paths	osm:way:302322840	osm:way:302322840:part:000000	11.877516
+short_road	paths	osm:way:302322841	osm:way:302322841:part:000001	4.859564
+short_road	paths	osm:way:302328433	osm:way:302328433:part:000000	4.242729
+short_road	paths	osm:way:302328436	osm:way:302328436:part:000000	7.17091
+short_road	paths	osm:way:302328436	osm:way:302328436:part:000001	4.513725
+short_road	paths	osm:way:302328436	osm:way:302328436:part:000002	2.905151
+short_road	paths	osm:way:302331396	osm:way:302331396:part:000000	14.306172
+short_road	paths	osm:way:368820454	osm:way:368820454:part:000001	5.491388
+short_road	paths	osm:way:404259335	osm:way:404259335:part:000000	15.736668
+short_road	paths	osm:way:414874243	osm:way:414874243:part:000000	6.991463
+short_road	paths	osm:way:414874244	osm:way:414874244:part:000000	8.764178
+short_road	paths	osm:way:415385758	osm:way:415385758:part:000000	4.757791
+short_road	paths	osm:way:415385759	osm:way:415385759:part:000000	4.231381
+short_road	paths	osm:way:415385760	osm:way:415385760:part:000000	7.604168
+short_road	paths	osm:way:420203862	osm:way:420203862:part:000002	9.667689
+short_road	paths	osm:way:420203862	osm:way:420203862:part:000003	6.571158
+short_road	paths	osm:way:420203862	osm:way:420203862:part:000004	9.568958
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000000	7.068749
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000002	12.752574
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000004	4.277369
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000005	12.051249
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000006	15.20125
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000007	9.804735
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000008	12.274645
+short_road	paths	osm:way:420203863	osm:way:420203863:part:000011	14.08199
+short_road	paths	osm:way:420203868	osm:way:420203868:part:000001	10.23973
+short_road	paths	osm:way:420203871	osm:way:420203871:part:000001	11.380762
+short_road	paths	osm:way:420203871	osm:way:420203871:part:000002	6.303088
+short_road	paths	osm:way:420203873	osm:way:420203873:part:000000	15.401275
+short_road	paths	osm:way:420203876	osm:way:420203876:part:000000	4.475082
+short_road	paths	osm:way:420203878	osm:way:420203878:part:000000	5.89857
+short_road	paths	osm:way:420203880	osm:way:420203880:part:000000	8.312073
+short_road	paths	osm:way:420203882	osm:way:420203882:part:000000	2.749151
+short_road	paths	osm:way:420203884	osm:way:420203884:part:000000	4.809035
+short_road	paths	osm:way:420203884	osm:way:420203884:part:000001	8.787535
+short_road	paths	osm:way:420203886	osm:way:420203886:part:000000	14.014947
+short_road	paths	osm:way:420203886	osm:way:420203886:part:000001	4.967945
+short_road	paths	osm:way:420203887	osm:way:420203887:part:000000	2.843498
+short_road	paths	osm:way:420203888	osm:way:420203888:part:000000	12.625302
+short_road	paths	osm:way:420203889	osm:way:420203889:part:000000	13.261725
+short_road	paths	osm:way:420203889	osm:way:420203889:part:000003	5.958847
+short_road	paths	osm:way:440612897	osm:way:440612897:part:000000	13.134095
+short_road	paths	osm:way:440612898	osm:way:440612898:part:000001	10.047455
+short_road	paths	osm:way:440828923	osm:way:440828923:part:000001	7.008232
+short_road	paths	osm:way:440828927	osm:way:440828927:part:000002	11.278418
+short_road	paths	osm:way:440834748	osm:way:440834748:part:000000	10.326086
+short_road	paths	osm:way:440834749	osm:way:440834749:part:000000	12.019509
+short_road	paths	osm:way:440834750	osm:way:440834750:part:000001	14.240424
+short_road	paths	osm:way:440836017	osm:way:440836017:part:000001	13.504042
+short_road	paths	osm:way:440836018	osm:way:440836018:part:000001	13.452348
+short_road	paths	osm:way:441183404	osm:way:441183404:part:000000	13.919816
+short_road	paths	osm:way:441183404	osm:way:441183404:part:000001	15.519046
+short_road	paths	osm:way:441183407	osm:way:441183407:part:000001	12.425134
+short_road	paths	osm:way:445727706	osm:way:445727706:part:000000	10.176071
+short_road	paths	osm:way:452749709	osm:way:452749709:part:000000	6.885851
+short_road	paths	osm:way:452749711	osm:way:452749711:part:000002	13.173079
+short_road	paths	osm:way:452749734	osm:way:452749734:part:000001	5.613749
+short_road	paths	osm:way:485691513	osm:way:485691513:part:000000	12.8048
+short_road	paths	osm:way:485700034	osm:way:485700034:part:000001	9.510798
+short_road	paths	osm:way:485700035	osm:way:485700035:part:000000	11.815918
+short_road	paths	osm:way:486930979	osm:way:486930979:part:000000	13.553632
+short_road	paths	osm:way:62045212	osm:way:62045212:part:000000	12.736334
+short_road	paths	osm:way:734324039	osm:way:734324039:part:000001	5.419579
+short_road	paths	osm:way:734324041	osm:way:734324041:part:000000	5.327011
+short_road	paths	osm:way:734324044	osm:way:734324044:part:000000	6.046339
+short_road	paths	osm:way:851124584	osm:way:851124584:part:000000	9.706863
+short_road	paths	osm:way:851124587	osm:way:851124587:part:000000	2.662966
+short_road	paths	osm:way:851124588	osm:way:851124588:part:000000	10.134491
+short_road	paths	osm:way:851124588	osm:way:851124588:part:000001	3.05258
+short_road	paths	osm:way:855557274	osm:way:855557274:part:000000	15.55549
+short_road	paths	osm:way:860398927	osm:way:860398927:part:000000	14.890483
+short_road	paths	osm:way:986337730	osm:way:986337730:part:000000	2.768756
+road_reason	class	bucket	metres	decision	import_report_reason

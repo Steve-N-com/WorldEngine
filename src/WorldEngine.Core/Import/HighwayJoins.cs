@@ -172,11 +172,12 @@ namespace WorldEngine.Core.Import
                 return a.Pieces.Concat(b.Pieces).Any(p => IsHighway(p) && IsRamp(p)) && FitShortConnector(piece, a, b, preserveVia);
             }
 
-            private bool FitShortConnector(Piece piece, Node a, Node b, bool preserveVia = false)
+            private bool FitShortConnector(Piece piece, Node a, Node b, bool preserveVia = false, bool keepLaneCapacity = false)
             {
                 bool directional = CrowdedSurfaceConnector(piece, a, b);
                 if (a.OnBoundary || b.OnBoundary
-                    || preserveVia && (_restrictedJunctions?.Contains(a.Id) == true || _restrictedJunctions?.Contains(b.Id) == true)) return false;
+                    || (preserveVia || keepLaneCapacity) && (_restrictedJunctions?.Contains(a.Id) == true || _restrictedJunctions?.Contains(b.Id) == true)
+                    || keepLaneCapacity && _viaWays?.Contains(piece.Road.SourceId) == true) return false;
                 var arms = a.Pieces.Concat(b.Pieces).Distinct().ToArray();
                 if (arms.Any(p => Facts(p)?.Grade == true || IsHighway(p) && !IsRamp(p)
                     || p != piece && _viaWays?.Contains(p.Road.SourceId) == true)) return false;
@@ -188,7 +189,7 @@ namespace WorldEngine.Core.Import
                 var axis = new RoadPoint((b.Position.X - a.Position.X) / chord, (b.Position.Z - a.Position.Z) / chord);
                 var normal = new RoadPoint(-axis.Z, axis.X);
                 // A divided crossing needs enough room for both directional carriageways.
-                var nets = directional ? GameShape.Nets(_catalogue, FoldRepair.DefaultNodeOffsetMetres) : null;
+                var nets = directional || keepLaneCapacity ? GameShape.Nets(_catalogue, FoldRepair.DefaultNodeOffsetMetres) : null;
                 Dictionary<Piece, (RoadCurveFit.Cubic Curve, RoadType Type)>? best = null;
                 RoadPoint bestA = default, bestB = default;
                 int bestFolds = int.MaxValue;
@@ -201,6 +202,8 @@ namespace WorldEngine.Core.Import
                     RoadPoint pa = Along(Along(a.Position, axis, -(need + extra) * share), normal, share == 1 ? side : 0);
                     RoadPoint pb = Along(Along(b.Position, axis, (need + extra) * (1 - share)), normal, share == 1 ? 0 : side);
                     if (!pa.Equals(a.Position) && !WithinStreetMove(a, pa) || !pb.Equals(b.Position) && !WithinStreetMove(b, pb)) continue;
+                    if (keepLaneCapacity && (!FitsMovedArms(piece, a, pa, includeSourceEnd: true)
+                        || !FitsMovedArms(piece, b, pb, includeSourceEnd: true))) continue;
                     var fitted = new Dictionary<Piece, (RoadCurveFit.Cubic Curve, RoadType Type)>();
                     foreach (Piece p in arms)
                     {
@@ -227,8 +230,8 @@ namespace WorldEngine.Core.Import
                             }
                         }
                         bool Fits(RoadType type) => length >= (p == piece || continues ? Minimum(p, type) : Math.Min(originalLength, Minimum(p, type)))
-                            && radius + 1e-6 >= Math.Min(type.WidthMeters / 2, originalRadius);
-                        RoadType? type = Fits(p.Type) ? p.Type : IsHighway(p) || directional && SurfaceStreets.IsBlock(p.Road)
+                            && radius + 1e-6 >= (keepLaneCapacity && p == piece ? type.WidthMeters / 2 : Math.Min(type.WidthMeters / 2, originalRadius));
+                        RoadType? type = Fits(p.Type) ? p.Type : keepLaneCapacity || IsHighway(p) || directional && SurfaceStreets.IsBlock(p.Road)
                             ? null : p.Choice.NarrowerAlternatives.FirstOrDefault(Fits);
                         if (type == null) break;
                         fitted.Add(p, (new RoadCurveFit.Cubic(from, first, last, to), type));
@@ -243,6 +246,7 @@ namespace WorldEngine.Core.Import
                         if (folds >= bestFolds) continue;
                         if (folds > 0)
                         {
+                            if (keepLaneCapacity) continue;
                             best = fitted;
                             bestA = pa;
                             bestB = pb;
@@ -264,8 +268,11 @@ namespace WorldEngine.Core.Import
                     {
                         double move = Math.Max(Distance(entry.Key.A, entry.Value.Curve.A), Distance(entry.Key.D, entry.Value.Curve.D));
                         WriteRamp(entry.Key, entry.Key.StartId, entry.Value.Curve);
-                        if (directional && entry.Key != piece && move > MovedToleranceMeters)
-                            Note(entry.Key, "its end moved " + Metres(move) + " to keep the directional junctions separate");
+                        if (entry.Key != piece && move > MovedToleranceMeters)
+                        {
+                            if (keepLaneCapacity) Note(entry.Key, "its end moved " + Metres(move) + " to keep the short connector at its mapped lane count");
+                            else if (directional) Note(entry.Key, "its end moved " + Metres(move) + " to keep the directional junctions separate");
+                        }
                         if (entry.Key.Type != entry.Value.Type)
                             Note(entry.Key, "its approach uses the narrower " + Name(entry.Value.Type) + " to keep the short connector buildable");
                         entry.Key.Type = entry.Value.Type;

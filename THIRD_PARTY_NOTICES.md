@@ -6,6 +6,20 @@ contain or adapt its code, its licence, and that licence's copyright notice
 and full text exactly as the project publishes them. The data the mod ships
 or downloads is listed after them, with its licence.
 
+World Engine itself is under the GNU General Public License, version 3 (see
+LICENSE). Code under the MIT licence listed below is included under the terms
+of its own licence, which the GPL allows.
+
+## Parking Lot Tool and Placemaker (technique only)
+
+- Parking Lot Tool, Paradox Mods 161156, and Placemaker, Paradox Mods 163638;
+  both GPL-3.0.
+- Used in: `src/WorldEngine.Mod/Bridge/ParkingLotWriter.cs` follows the
+  arrangement these mods use to make a parking space usable (the paved area
+  owns the stall markings through a carrier entity, and the aisle roads are
+  the area's sub-nets). The code is written independently; none of theirs is
+  included.
+
 ## Real World Maps: Overlay & Builder (cs2-map-overlay)
 
 - Link: https://github.com/carlosfloresortiz/cs2-map-overlay
@@ -252,6 +266,9 @@ player's computer, and credited in the panel's data credits
   (overpass-api.de first); `src/WorldEngine.Core/Search/PlaceSearch.cs`
   (place search, Nominatim, https://nominatim.openstreetmap.org/, at most one
   request per second, with an identifying User-Agent).
+- Fence and hedge tiles in the contiguous United States can also use
+  [Overpass at dresel.systems](https://ovp.dresel.systems/) as a backup.
+  It serves OpenStreetMap data from [Geofabrik's North America extract](https://download.geofabrik.de/north-america.html).
 - Licence: Open Data Commons Open Database License (ODbL) 1.0,
   https://opendatacommons.org/licenses/odbl/1-0/; credited as
   "© OpenStreetMap contributors".
@@ -277,6 +294,17 @@ player's computer, and credited in the panel's data credits
   project 2021 / Contains modified Copernicus Sentinel data (2021) processed
   by ESA WorldCover consortium".
 
+### Meta/WRI canopy height v2 (10 m p95)
+
+- [CHMv2 entry on the AWS Open Data Registry](https://registry.opendata.aws/dataforgood-fb-forestsv2/)
+- Downloaded by `src/WorldEngine.Core/Trees/CanopyHeight.cs` for offline
+  realism measurements. The downloader stores the original byte ranges and
+  the score interprets canopy heights of 5 metres or more as tree presence.
+- [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
+  Credit: Meta and World Resources Institute (WRI), 2026, Version 2 High
+  Resolution Canopy Height Maps (CHMv2). Source imagery for CHM © 2016 Vantor.
+  Benchmark data accessed 8 December 2026 (UTC).
+
 ### Copernicus DEM GLO-30 and GLO-90
 
 - Link: https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM
@@ -289,6 +317,68 @@ player's computer, and credited in the panel's data credits
   2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under
   COPERNICUS by the European Union and ESA; all rights reserved".
 
+### Geospatial Information Authority of Japan DEM5A
+
+- Source [GSI elevation tiles](https://maps.gsi.go.jp/development/demtile.html)
+  and the [GSI tile catalogue](https://maps.gsi.go.jp/development/ichiran.html).
+  DEM5A is a 5 m bare-earth model derived from airborne laser surveys.
+- Licence [GSI Content Terms](https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html)
+  apply the Japanese Public Data License 1.0 and specify attribution and
+  disclosure of processing. GSI's tile catalogue permits live loading in
+  software with attribution. WorldEngine credits the original source
+  (Geospatial Information Authority of Japan / 国土地理院) and identifies the
+  resampled terrain as a WorldEngine derivative.
+
+### Actueel Hoogtebestand Nederland (AHN) DTM
+
+- Source [Rijkswaterstaat AHN](https://www.rijkswaterstaat.nl/zakelijk/open-data/actueel-hoogtebestand-nederland).
+  PDOK serves the national 0.5 m bare-earth model through WCS as `dtm_05m`.
+- Licence [CC0 1.0](https://data.overheid.nl/dataset/47567-actueel-hoogtebestand-nederland--ahn--dtm).
+  WorldEngine credits AHN / Rijkswaterstaat via PDOK.
+
+### France IGN MNT LiDAR HD
+
+- The [IGN terrain model](https://www.data.gouv.fr/datasets/mnt-lidar-hd) comes
+  from classified LiDAR HD data. WorldEngine resamples the mainland France and
+  Corsica coverage from Géoplateforme WMS-R,
+  `IGNF_LIDAR-HD_MNT_ELEVATION.ELEVATIONGRIDCOVERAGE.WGS84G`.
+- [Licence Ouverte / Etalab Open Licence 2.0](https://www.data.gouv.fr/pages/legal/licences/etalab-2-0).
+  WorldEngine credits the Institut national de l'information géographique et
+  forestière (IGN) and identifies the source catalogue, which lists the update
+  date.
+
+### England Environment Agency LIDAR Composite DTM 1 m (2025)
+
+- WorldEngine resamples the raw 1 m bare-earth elevations served by the
+  [Environment Agency’s 2025 composite elevation service](https://utility.arcgis.com/usrsvcs/servers/f9c4694d7d5140638536c4afe4119e6d/rest/services/LIDAR/LIDAR_Composite_1m_DTM/ImageServer).
+- [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+  © Environment Agency copyright and/or database right 2025. All rights reserved.
+  Contains public sector information licensed under the Open Government Licence v3.0.
+
+### Spain IGN MDT05 (first PNOA coverage)
+
+- The [5 m digital terrain model](https://www.idee.es/csw-codsi-idee/srv/api/records/spaignMDT05)
+  is mostly derived from PNOA LiDAR. WorldEngine resamples the IDEE WCS
+  `Elevacion4258_5` coverage, which serves heights in whole metres.
+- [IGN terms compatible with CC BY 4.0](https://www.ign.es/web/politica-datos).
+  The [Spanish National Cartographic System credit](https://www.scne.es/tablaProductos.php)
+  for the derivative is “Obra derivada de MDT05-cob1 2008-2015 CC-BY 4.0 scne.es”.
+
+### Norway Kartverket national detailed elevation model
+
+- WorldEngine resamples the bare-earth DTM of the
+  [Nasjonal detaljert høydemodell](https://www.kartverket.no/geodataarbeid/nasjonal-detaljert-hoydemodell/)
+  served by the Høydedata ImageServer for mainland Norway.
+- [Kartverket terms, CC BY 4.0](https://www.kartverket.no/en/api-and-data/terms-of-use).
+  Credit ©Kartverket, Nasjonal detaljert høydemodell, via [Høydedata](https://hoydedata.no).
+
+### North Rhine-Westphalia Geobasis NRW DGM1
+
+- WorldEngine resamples the [airborne lidar-derived 1 m terrain model](https://www.bezreg-koeln.nrw.de/geobasis-nrw/produkte-und-dienste/hoehenmodelle/digitale-gelaendemodelle/digitales-gelaendemodell)
+  from the official WCS coverage `nw_dgm`.
+- [Datenlizenz Deutschland – Zero – Version 2.0](https://www.govdata.de/dl-de/zero-2-0).
+  WorldEngine credits Geobasis NRW / Bezirksregierung Köln.
+
 ### USGS 3D Elevation Program (3DEP)
 
 - Link: https://www.usgs.gov/3d-elevation-program/about-3dep-products-services
@@ -297,6 +387,41 @@ player's computer, and credited in the panel's data credits
   (elevation in the United States).
 - Licence: U.S. Geological Survey data, public domain in the United States;
   credited as "USGS 3D Elevation Program (3DEP)".
+
+### NOAA Continuously Updated Digital Elevation Model (CUDEM)
+
+- Source: NOAA National Centers for Environmental Information,
+  [CUDEM 1/9 arc-second bathymetric-topographic tiles](https://www.ncei.noaa.gov/access/search/datasets/continuously-updated-digital-elevation-model/),
+  served by the [NCEI DEM Global Mosaic](https://gis.ngdc.noaa.gov/arcgis/rest/services/DEM_mosaics/DEM_global_mosaic/ImageServer).
+- Licence: NOAA-produced CUDEM data is public domain in the United States under the
+  [NCEI Open Data Policy](https://www.ncei.noaa.gov/sites/default/files/2023-12/NCEI%20PD-10-2-02%20-%20Open%20Data%20Policy%20Signed.pdf).
+  World Engine credits NOAA NCEI and uses only the named CUDEM 1/9 arc-second
+  NAVD 88 tiles from the mosaic.
+- Use: downloaded on demand for the sea-floor preview, sampled into the
+  surroundings and limited to the mapped ocean and the game's height range.
+
+### EMODnet Digital Bathymetry (DTM 2024)
+
+- Source: EMODnet Bathymetry Consortium, [EMODnet Digital Bathymetry (DTM 2024)](https://doi.org/10.12770/cf51df64-56f9-4a99-b1aa-36b8d7b743a1),
+  [Bathymetry WCS](https://ows.emodnet-bathymetry.eu/wcs), layer
+  `emodnet__mean`, elevations referenced to Lowest Astronomical Tide.
+- Licence: [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
+  EMODnet created the DTM and the EU owns it. See the
+  [EMODnet terms of use](https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products).
+  The source is for non-navigational use.
+- Changes: World Engine resamples the grid and applies it only within the
+  mapped ocean, below the original shelf and within the game's height range.
+
+### EC JRC Global Surface Water Occurrence v1.5
+
+- [Official JRC data access](https://global-surface-water.appspot.com/download).
+  WorldEngine records byte ranges of the 1984–2024 Landsat-derived
+  Occurrence GeoTIFF from the [JRC-listed distribution](https://s3.waw4-1.cloudferro.com/swift/v1/global-surface-water/)
+  for the offline inland-water comparison.
+- Licence: Copernicus Programme data, free to use with acknowledgement.
+  Source: EC JRC/Google. Cite Pekel, Cottam, Gorelick and Belward,
+  “High-resolution mapping of global surface water and its long-term changes,”
+  Nature 540, 418–422 (2016), [doi:10.1038/nature20584](https://doi.org/10.1038/nature20584).
 
 ### NASA POWER
 

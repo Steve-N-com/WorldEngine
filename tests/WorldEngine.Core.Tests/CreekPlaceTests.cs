@@ -23,6 +23,11 @@ namespace WorldEngine.Core.Tests
         public static async Task<int> Run()
         {
             _checks = 0;
+            // Measured 2026-12-03: Taeschbach 663 m over 2639 m and Makawea Stream 671 m over 1545 m flooded;
+            // Kamanaiki Stream (400 m over 4493 m) and Zmuttbach (603 m over 7037 m) hold their water.
+            Check(WorldEngine.Core.Water.InlandWater.SteepAsATorrent(663, 2639) && WorldEngine.Core.Water.InlandWater.SteepAsATorrent(671, 1545), "a stream falling a quarter of its length is a torrent");
+            Check(!WorldEngine.Core.Water.InlandWater.SteepAsATorrent(400, 4493) && !WorldEngine.Core.Water.InlandWater.SteepAsATorrent(603, 7037), "a valley stream is not a torrent");
+            Check(!WorldEngine.Core.Water.InlandWater.SteepAsATorrent(60, 200), "a short steep step is not a torrent");
             await TenayaCreekHoldsWaterDownTheValley();
             await UnnamedTricklesStayDry();
             await CountCreeksAndDryChannels();

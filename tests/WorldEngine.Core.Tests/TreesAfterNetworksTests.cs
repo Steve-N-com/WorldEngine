@@ -36,8 +36,9 @@ namespace WorldEngine.Core.Tests
         private static int TreesAreAppliedAfterEveryNetworkLayer()
         {
             List<Layer> order = ImportPlan.ApplyOrder.ToList();
-            Check(order.Distinct().Count() == order.Count && Enum.GetValues(typeof(Layer)).Cast<Layer>().All(order.Contains),
-                "the apply order names every Layer once: " + string.Join(", ", order));
+            var activeLayers = Enum.GetValues(typeof(Layer)).Cast<Layer>().Where(layer => layer != Layer.TransitStops);
+            Check(order.OrderBy(layer => layer).SequenceEqual(activeLayers),
+                "the apply order names every active Layer once: " + string.Join(", ", order));
             Check(order.Where(l => l != Layer.NaturalResources && l != Layer.Climate).Last() == Layer.Trees,
                 "trees are applied after every network Layer: " + string.Join(", ", order));
             Check(order.IndexOf(Layer.Roads) < order.IndexOf(Layer.RoadNames) && order.IndexOf(Layer.Water) < order.IndexOf(Layer.Roads)
@@ -148,12 +149,26 @@ namespace WorldEngine.Core.Tests
             Console.WriteLine("  " + name + " at Streets, Medium trees: " + before + " without roads, " + trees.Count + " with " + roads.Submissions.Count
                 + " road submissions (" + (kept?.Count ?? 0) + " spots on roads); planned in " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s");
             Check(onRoads == 0, "no " + name + " tree lies inside a road corridor: " + onRoads + " do");
-            // Ticket-122: a channel narrowed beside a road gives back its water cells, so fewer spots fall on water with the roads.
-            int OnWater(ImportResult r) => r.Report.Layers.Single(l => l.Layer == Layer.Trees).Entries.SingleOrDefault(e => e.Feature == "Tree spots on water")?.Count ?? 0;
-            int givenBack = OnWater(without) - OnWater(with);
+            // Only scattered spots share this count. Mapped features have separate outcomes, and
+            // losing a mapped tree can let nearby scattered spots return.
+            int Spots(ImportResult result, string feature) => result.Report.Layers.Single(l => l.Layer == Layer.Trees)
+                .Entries.SingleOrDefault(e => e.Feature == feature)?.Count ?? 0;
+            int ScatteredSpotsOutsideRoads(ImportResult result)
+            {
+                TreesPlan plan = result.Plan.Trees!;
+                plan.CountByOrigin().TryGetValue(TreeOrigin.Mapped, out int mapped);
+                return plan.Count - mapped
+                    + Spots(result, "Tree spots on water")
+                    + Spots(result, "Scattered trees near mapped trees")
+                    + Spots(result, "Trees over the density cap");
+            }
+
+            int givenBack = Spots(without, "Tree spots on water") - Spots(with, "Tree spots on water");
             Check(givenBack >= 0, "no more tree spots fall on water with the roads: " + givenBack);
-            Check(kept != null && kept.Outcome == Outcome.Skipped && kept.Count == before - trees.Count + givenBack && kept.Count > 1000,
-                "the report counts the tree spots kept clear of roads: " + TreesPlaceTests.Reasons(with));
+            int expectedRoadClearance = ScatteredSpotsOutsideRoads(without) - ScatteredSpotsOutsideRoads(with);
+            Check(kept != null && kept.Outcome == Outcome.Skipped && kept.Count == expectedRoadClearance && kept.Count > 1000,
+                "the report counts the scattered tree spots kept clear of roads: "
+                + (kept?.Count ?? 0) + " reported, " + expectedRoadClearance + " expected");
             Check(watch.Elapsed.TotalSeconds < budgetSeconds, "planning " + name + " water, roads and trees at Streets takes under " + budgetSeconds + " s: " + watch.Elapsed.TotalSeconds.ToString("0.0") + " s");
             ReportEntry? onWater = report.Entries.SingleOrDefault(e => e.Feature == "Tree spots on water");
             Check(!water || (onWater != null && onWater.Count > 100), name + ": tree spots on the water are kept clear and counted: " + TreesPlaceTests.Reasons(with));
@@ -183,7 +198,7 @@ namespace WorldEngine.Core.Tests
             // OpenStreetMap alone, so its failure is not covered by the map tiles.
             ImportRequest failing = Request(place, catalogue, Layer.Water, Layer.Roads, Layer.Trees);
             failing.ForceRoadSource = RoadSource.OpenStreetMap;
-            ImportResult failed = await ImportPlanner.PlanAsync(failing, new FailingSource(recorded, "openstreetmap"), null, CancellationToken.None);
+            ImportResult failed = await ImportPlanner.PlanAsync(failing, new FailingSource(recorded, "osm-transport"), null, CancellationToken.None);
 
             Check(failed.Plan.Roads == null && failed.Report.Layers.Single(l => l.Layer == Layer.Roads).Entries.Any(e => e.Outcome == Outcome.Skipped),
                 "the Roads Layer failed and says so: " + TreesPlaceTests.Reasons(failed));
@@ -215,12 +230,12 @@ namespace WorldEngine.Core.Tests
         private sealed class FailingSource : ISourceData
         {
             private readonly ISourceData _inner;
-            private readonly string _provider;
+            private readonly string _dataset;
 
-            public FailingSource(ISourceData inner, string provider) { _inner = inner; _provider = provider; }
+            public FailingSource(ISourceData inner, string dataset) { _inner = inner; _dataset = dataset; }
 
             public Task<SourceResponse> FetchAsync(Providers.Networking.DownloadRequestSpec request, CancellationToken token) =>
-                request.Identity.Provider.ProviderId.Value == _provider ? Task.FromResult(SourceResponse.Failed(null, "network unreachable")) : _inner.FetchAsync(request, token);
+                request.Identity.Provider.DatasetId.Value == _dataset ? Task.FromResult(SourceResponse.Failed(null, "network unreachable")) : _inner.FetchAsync(request, token);
         }
 
         private static void Check(bool condition, string what)

@@ -184,7 +184,8 @@ namespace WorldEngine.Core.Panel
                 .Append("Layers: ").Append(string.Join(", ", s.Layers)).Append('\n')
                 .Append("Force invalid shapes: ").Append(s.ForceInvalidShape ? "on" : "off").Append('\n')
                 .Append("Check the built roads: ").Append(s.RecheckBuiltRoads ? "on" : "off").Append('\n')
-                .Append("Write the diagnostic tables: ").Append(s.DiagnosticTables ? "on" : "off").Append('\n');
+                .Append("Write the diagnostic tables: ").Append(s.DiagnosticTables ? "on" : "off").Append('\n')
+                .Append("Parking lots (trial): ").Append(s.ParkingLots ? "on" : "off").Append('\n');
             // Without Road Builder nothing is said about it (spec #82, ticket #88).
             if (s.RoadBuilderPresent)
             {

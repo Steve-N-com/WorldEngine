@@ -132,17 +132,44 @@ namespace WorldEngine.Core.Import
             return _inland.Grid;
         }
 
-        // Strong smoothing can lower the bank of a mapped channel enough to open a spill path.
-        // Keep the lightly smoothed drainage corridor and taper back into the strong surface.
-        internal TerrainGrid KeepDrainageBanks(TerrainGrid strong, TerrainGrid light)
+        /// <summary>
+        /// Which samples of a playable grid lie in mapped water (sea, river and dock areas, lakes);
+        /// null when the water Layer is off or its data failed, so nothing will be carved.
+        /// </summary>
+        internal bool[]? WaterSamples(int size, double spacingMetres)
         {
-            ShapeTerrain(light, null);
-            if (_inland == null || _map == null) return strong;
+            if (!_shape || _map == null) return null;
+            var water = new bool[checked(size * size)];
+            double half = spacingMetres * (size - 1) / 2d, mapHalf = _map.MapSizeMetres / 2d;
+            CoastMask? fine = _map.Fine;
             int n = _map.Resolution;
-            const int core = 8, fade = 4;
+            for (int row = 0; row < size; row++)
+                for (int col = 0; col < size; col++)
+                {
+                    double x = -half + col * spacingMetres, z = half - row * spacingMetres;
+                    if (fine != null) water[row * size + col] = fine.At(x, z, _map.MapSizeMetres);
+                    else
+                    {
+                        int r = Math.Max(0, Math.Min(n - 1, (int)Math.Floor((mapHalf - z) / _map.CellSizeMetres)));
+                        int c = Math.Max(0, Math.Min(n - 1, (int)Math.Floor((x + mapHalf) / _map.CellSizeMetres)));
+                        water[row * size + col] = _map.Classes[r * n + c] != WaterClass.None;
+                    }
+                }
+            return water;
+        }
+
+        // Keep the drainage corridor smoothed enough to hold its banks and give short coastal
+        // road approaches room for their embankments, then taper into the selected surface.
+        internal TerrainGrid KeepDrainageBanks(TerrainGrid smoothed, TerrainGrid bankReference, bool includeSea)
+        {
+            ShapeTerrain(bankReference, null);
+            if (_inland == null || _map == null) return smoothed;
+            int n = _map.Resolution;
+            int core = includeSea ? Math.Min(64, (int)Math.Ceiling(105 / _map.CellSizeMetres)) : 8;
+            int fade = includeSea ? Math.Min(32, (int)Math.Ceiling(42 / _map.CellSizeMetres)) : 4;
             var distance = new byte[n * n];
             for (int i = 0; i < distance.Length; i++)
-                distance[i] = !float.IsNaN(_inland.SeedSurfaces[i]) && _sea?[i] != true ? (byte)0 : (byte)(core + fade);
+                distance[i] = (_sea?[i] == true ? includeSea : !float.IsNaN(_inland.SeedSurfaces[i])) ? (byte)0 : (byte)(core + fade);
             for (int row = 0; row < n; row++)
                 for (int col = 0; col < n; col++)
                 {
@@ -157,17 +184,17 @@ namespace WorldEngine.Core.Import
                     if (row + 1 < n) distance[i] = Math.Min(distance[i], (byte)(distance[i + n] + 1));
                     if (col + 1 < n) distance[i] = Math.Min(distance[i], (byte)(distance[i + 1] + 1));
                 }
-            float[] heights = strong.CloneValues();
-            double scale = strong.GridSpacingMeters / _map.CellSizeMetres;
-            for (int row = 0; row < strong.Height; row++)
-                for (int col = 0; col < strong.Width; col++)
+            float[] heights = smoothed.CloneValues();
+            double scale = smoothed.GridSpacingMeters / _map.CellSizeMetres;
+            for (int row = 0; row < smoothed.Height; row++)
+                for (int col = 0; col < smoothed.Width; col++)
                 {
-                    int i = row * strong.Width + col;
+                    int i = row * smoothed.Width + col;
                     int d = distance[Math.Min(n - 1, (int)(row * scale)) * n + Math.Min(n - 1, (int)(col * scale))];
                     double weight = Math.Min(1, (core + fade - d) / (double)fade);
-                    if (weight > 0) heights[i] += (float)((light[row, col] - heights[i]) * weight);
+                    if (weight > 0) heights[i] += (float)((bankReference[row, col] - heights[i]) * weight);
                 }
-            return new TerrainGrid(strong.Width, strong.Height, strong.GridSpacingMeters, heights);
+            return new TerrainGrid(smoothed.Width, smoothed.Height, smoothed.GridSpacingMeters, heights);
         }
 
         /// <summary>The water plan and its report entries; null when the water data failed.</summary>
@@ -219,8 +246,9 @@ namespace WorldEngine.Core.Import
                 { SeedCells = body.WaterCells });
             var surfaces = new float[_inland.SeedSurfaces.Length];
             for (int i = 0; i < surfaces.Length; i++) surfaces[i] = float.IsNaN(_inland.SeedSurfaces[i]) ? float.NaN : (float)fit.Fit(_inland.SeedSurfaces[i]);
-            return new WaterPlan(_map.Resolution, _map.MapSizeMetres, sea, bodies, depths, surfaces,
-                _inland.StreamLines.Select(l => (IReadOnlyList<CoursePoint>)l.Select(q => new CoursePoint(q.X, q.Z, double.NaN)).ToArray()), _inland.FineSea);
+            var dryChannels = _inland.StreamLines.Select(line =>
+                ((IReadOnlyList<CoursePoint>)line.Points.Select(q => new CoursePoint(q.X, q.Z, double.NaN)).ToArray(), (ReportEntry?)line.Report));
+            return new WaterPlan(dryChannels, _map.Resolution, _map.MapSizeMetres, sea, bodies, depths, surfaces, _inland.FineSea);
         }
 
         /// <summary>Cell centres spread evenly over a body's cells, at most <see cref="WaterCoverage.MaximumPointsPerBody"/>.</summary>
@@ -271,15 +299,16 @@ namespace WorldEngine.Core.Import
         }
 
         /// <summary>The water map at another resolution, for measuring the planned coast against the mapped one.</summary>
-        internal static Task<WaterMap> ReadMapAsync(MapCoordinateContext context, ISourceData source, int resolution, CancellationToken token) =>
-            Download(context, source, null, token, resolution);
+        internal static Task<WaterMap> ReadMapAsync(MapCoordinateContext context, ISourceData source, int resolution,
+            CancellationToken token, double? rasterSizeMetres = null) =>
+            Download(context, source, null, token, resolution, rasterSizeMetres);
 
         private static async Task<WaterMap> Download(MapCoordinateContext context, ISourceData source, IProgress<string>? progress, CancellationToken token,
-            int resolution = Resolution)
+            int resolution = Resolution, double? rasterSizeMetres = null)
         {
             VectorTileSet set = await DownloadTiles(context, source, progress, "Water", "water", token).ConfigureAwait(false);
             progress?.Report("Water: reading the sea from the water tiles");
-            var reader = new VectorTileWater(context, set.Zoom, resolution, resolution == Resolution ? CoastFactor : 1);
+            var reader = new VectorTileWater(context, set.Zoom, resolution, rasterSizeMetres == null && resolution == Resolution ? CoastFactor : 1, rasterSizeMetres);
             for (int k = 0; k < set.Count; k++)
             {
                 token.ThrowIfCancellationRequested();

@@ -34,6 +34,7 @@ namespace WorldEngine.Mod
             updateSystem.UpdateAfter<Bridge.RoadNamingSystem, AllowBarrier<EndFrameBarrier>>(SystemUpdatePhase.MainLoop);
             updateSystem.UpdateAt<PlaceSearchSystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<Bridge.RoadCatalogueExportSystem>(SystemUpdatePhase.MainLoop);
+            updateSystem.UpdateAt<Bridge.ParkingLotCheckSystem>(SystemUpdatePhase.MainLoop);
         }
 
         public void OnDispose()

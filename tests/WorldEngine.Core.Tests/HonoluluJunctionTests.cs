@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using WorldEngine.Core.Geodesy;
@@ -29,7 +31,7 @@ namespace WorldEngine.Core.Tests
             { RoadCatalogue = catalogue, DetailLevel = DetailLevel.Everything, RoadRetryPause = TimeSpan.Zero };
             ImportResult result = await ImportPlanner.PlanAsync(request, new RecordedSourceData(recording, allowSameArea: true), null, CancellationToken.None);
             if (result.Plan.Roads?.Source != RoadSource.OpenStreetMap) return PlaceSuites.Skip(suite, place, "recorded OSM roads for Honolulu City");
-            int checks = CheckPlan(result, catalogue);
+            int checks = CheckH201(result) + CheckPlan(result, catalogue);
 
             request.DetailLevel = DetailLevel.Streets;
             request.RoadCatalogue = string.IsNullOrEmpty(exportedCatalogue) ? catalogue.WithRoadBuilderTypes(RoadBuilderRecipe.All.Select(r =>
@@ -39,7 +41,21 @@ namespace WorldEngine.Core.Tests
                     supportsElevated: true, supportsTunnel: true))) : catalogue;
             ImportResult streets = await ImportPlanner.PlanAsync(request, new RecordedSourceData(recording, allowSameArea: true), null, CancellationToken.None);
             if (streets.Plan.Roads?.Source != RoadSource.OpenStreetMap) return PlaceSuites.Skip(suite, place, "recorded Streets OSM roads for Honolulu City");
-            return PlaceSuites.Ran(suite, checks + CheckStreets(streets, request.RoadCatalogue));
+            return PlaceSuites.Ran(suite, checks + CheckH201(streets) + CheckStreets(streets, request.RoadCatalogue));
+        }
+
+        private static int CheckH201(ImportResult result)
+        {
+            const string freeway = "osm:way:210524936";
+            const string join = "divided:osm:way:1576012471:part:000000:joint:2";
+            var exceptions = result.Report.Layers.Single(l => l.Layer == Layer.Roads).Entries.Where(e => e.Reason.Contains("documented H201 merge exception")).ToArray();
+            if (exceptions.Length != 1 || !exceptions[0].Feature.Contains(freeway + " ")
+                || !exceptions[0].Reason.Contains("10.807 m sideways") || !exceptions[0].Reason.Contains("5.476 m along")
+                || !exceptions[0].Reason.Contains("splits two junctions and overlaps the decks"))
+                throw new InvalidOperationException("H201 must retain its measured exception on the mapped Moanalua Freeway end");
+            if (!result.Plan.Roads!.Submissions.Any(s => s.SourceId == freeway && SubmissionBatches.Endpoints(s).Contains(join)))
+                throw new InvalidOperationException("H201 must retain the same freeway join");
+            return 2;
         }
 
         private static int CheckStreets(ImportResult result, RoadCatalogue catalogue)
@@ -116,6 +132,7 @@ namespace WorldEngine.Core.Tests
             var errors = new List<string>();
             void Check(bool ok, string message) { if (!ok) errors.Add(message); }
 
+            KapiolaniKeepsItsMappedJunctions();
             PunahouAndBinghamClearTheFreeway();
             WardKeepsTwoDirectionalJunctions();
             RampMatchesItsCarriageway();
@@ -125,7 +142,25 @@ namespace WorldEngine.Core.Tests
             FreewayContinuesUnder16thAvenue();
 
             if (errors.Count != 0) throw new Exception(string.Join(Environment.NewLine, errors));
-            return 17;
+            return 20;
+
+            void KapiolaniKeepsItsMappedJunctions()
+            {
+                const long kapiolani = 537602838, waiaka = 1352123210;
+                const string inner = "osm:node:5205608469:family:road", waiakaJoin = "osm:node:12600372035:family:road";
+                var kapiolaniEnds = Way(kapiolani).SelectMany(SubmissionBatches.Endpoints).ToLookup(id => id);
+                Check(kapiolaniEnds[inner].Count() == 2 && kapiolaniEnds.Contains(waiakaJoin)
+                    && Way(waiaka).SelectMany(SubmissionBatches.Endpoints).Contains(waiakaJoin),
+                    "Kapiolani Boulevard keeps both mapped junctions and its connection to Waiaka Road");
+                var report = result.Report.Layers.Single(l => l.Layer == Layer.Roads).Entries;
+                Check(report.Any(e => e.Feature.Contains("osm:way:537602838", StringComparison.Ordinal)
+                    && e.Reason.Contains("fallback merge would move a road end more than 20.0 m", StringComparison.Ordinal)),
+                    "the Import report explains why the Kapiolani Boulevard junctions stayed separate");
+                var moves = report.SelectMany(e => Regex.Matches(e.Reason, @"moved (\d+(?:\.\d+)?) m onto a merged junction")
+                    .Select(m => double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture))).ToArray();
+                Check(moves.Length > 0 && moves.Max() <= 20, "no road end moved more than 20 m onto a merged junction in Honolulu");
+                Console.WriteLine(FormattableString.Invariant($"  Honolulu largest reported move onto a merged junction {moves.DefaultIfEmpty().Max():0.0} m"));
+            }
 
             void ShallowRampKeepsItsConnection()
             {

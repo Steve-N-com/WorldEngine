@@ -10,7 +10,7 @@ namespace WorldEngine.Core.Import
     public sealed class ImportPlan
     {
         /// <summary>
-        /// The order the Mod applies Layers in. Trees come after every network Layer, so they are
+        /// The selectable Layers in the order the Mod applies them. Trees come after every network Layer, so they are
         /// placed around the roads (and later paths and rail) rather than under them.
         /// </summary>
         /// <remarks>Paths come after rail so a path can share a node with a ground-level track, and
@@ -18,7 +18,7 @@ namespace WorldEngine.Core.Import
         /// paths (ticket #92): a path joining a road between its ends splits the road, and the game
         /// copies the road's upgrade flags (turn bans, crosswalk changes meant for its far ends) onto
         /// both halves, so the new node got them; set afterwards, they stay on the road ends meant.</remarks>
-        public static readonly IReadOnlyList<Layer> ApplyOrder = Array.AsReadOnly(new[] { Layer.Terrain, Layer.Water, Layer.Ground, Layer.Roads, Layer.Roundabouts, Layer.CulDeSacs, Layer.Rail, Layer.Paths, Layer.TrafficControl, Layer.OutsideConnections, Layer.RoadUpgrades, Layer.RoadNames, Layer.Trees, Layer.NaturalResources, Layer.Climate });
+        public static readonly IReadOnlyList<Layer> ApplyOrder = Array.AsReadOnly(new[] { Layer.Terrain, Layer.Water, Layer.Ground, Layer.Roads, Layer.Roundabouts, Layer.CulDeSacs, Layer.Rail, Layer.Paths, Layer.TrafficControl, Layer.OutsideConnections, Layer.RoadUpgrades, Layer.RoadNames, Layer.Fences, Layer.Trees, Layer.NaturalResources, Layer.Climate });
 
         public ImportPlan(TerrainPlan? terrain, WaterPlan? water = null)
         {
@@ -54,11 +54,17 @@ namespace WorldEngine.Core.Import
         /// <summary>The game's roundabouts to place on junctions once the roads are built, or null when the Roundabouts Layer has nothing to apply.</summary>
         public RoundaboutsPlan? Roundabouts { get; internal set; }
 
+        /// <summary>The drawable fences and hedges to place after other networks.</summary>
+        public RoadsPlan? Fences { get; internal set; }
+
         /// <summary>The trees to place, or null when the Trees Layer is not applied.</summary>
         public TreesPlan? Trees { get; internal set; }
 
         /// <summary>The Rail Layer's tracks, null when the Layer was not planned.</summary>
         public RailPlan? Rail { get; internal set; }
+
+        /// <summary>Mapped passenger stops, ready to match to the built networks.</summary>
+        public TransitStopsPlan? TransitStops { get; internal set; }
 
         /// <summary>The ground paint, or null when the Ground Layer is not applied. Painted after the water, before roads and trees.</summary>
         public GroundPlan? Ground { get; internal set; }
@@ -255,6 +261,9 @@ namespace WorldEngine.Core.Import
     {
         /// <summary>The surroundings' feature name in the terrain Layer's Import report.</summary>
         public const string ReportFeature = "Surroundings elevation";
+
+        /// <summary>The optional sea-floor feature in the terrain Layer's Import report.</summary>
+        public const string SeaFloorReportFeature = "Surroundings sea floor";
 
         private readonly byte[] _heightsR16;
 

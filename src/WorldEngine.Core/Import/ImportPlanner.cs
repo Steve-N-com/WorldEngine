@@ -74,8 +74,31 @@ namespace WorldEngine.Core.Import
             if (roads?.ScaleAdvice != null) layers.Note(Layer.Roads, roads.ScaleAdvice.ReportLine(request.MapSizeMetres));
             // The street-tree fetch needs only the area. Match its trees to the road pieces after
             // the rail and path plans, which can alter the roads the upgrades will use.
-            Task<StreetTrees>? streetTrees = request.Includes(Layer.RoadUpgrades) && roads?.SourceDataset != null
+            Task<StreetTrees>? streetTrees = request.Includes(Layer.Trees) || (request.Includes(Layer.RoadUpgrades) && roads?.SourceDataset != null)
                 ? StreetTrees.DownloadAsync(context, source, token) : null;
+            // Parking lots on trial (experiments.txt "parking=on"): planned and reported only, nothing is built yet.
+            if (ParkingAreas.Enabled && request.Includes(Layer.Roads))
+            {
+                try
+                {
+                    ParkingAreas parking = await ParkingAreas.DownloadAsync(context, source, token).ConfigureAwait(false);
+                    // Lots with no built aisle get aisle roads here, before anything else is planned on the roads (parking=all only).
+                    if (ParkingAreas.BuildAll)
+                    {
+                        ParkingAreas trial = parking.LimitTrial();
+                        if (roads != null && request.RoadCatalogue != null)
+                        {
+                            string aisles = string.Empty;
+                            layers.Amend(Layer.Roads, entries => aisles = ParkingAisles.Apply(roads, trial, request.RoadCatalogue, entries,
+                                terrain == null ? (Func<double, double, double>?)null : terrain.HeightAt, waterPlan, request.MapSizeMetres / 2d,
+                                note => layers.Note(Layer.Roads, note)));
+                            layers.Note(Layer.Roads, aisles);
+                        }
+                    }
+                    layers.Note(Layer.Roads, parking.ReportLine());
+                }
+                catch (System.IO.IOException ex) { layers.Note(Layer.Roads, "Parking lots: the OpenStreetMap download failed (" + ex.Message + ")"); }
+            }
             // Rail and tram from the same download, right after the roads: tram lines along streets put tram tracks on them.
             RailPlan? rail = await layers.PlanAsync(Layer.Rail, entries => RailLayer.PlanAsync(request, context, source, progress, entries, token, transport, roads, waterPlan, terrain)).ConfigureAwait(false);
             if (rail?.StreetEndNote != null) layers.Note(Layer.Rail, rail.StreetEndNote);
@@ -113,10 +136,16 @@ namespace WorldEngine.Core.Import
             foreach (string note in upgradeNotes) layers.Note(Layer.RoadUpgrades, note);
 
             // Ground paint: land cover and land use, nothing on water; fields cut along the planned roads, paths and rail, slopes from the terrain.
+            // The place's own rain and warmth correct the climate zone for the ground and the trees; without them the zone stands as mapped.
+            ClimatePlan? rain = climatePlan == null ? null : await climatePlan.ConfigureAwait(false);
             var groundNotes = new List<string>();
             GroundPlan? ground = await layers.PlanAsync(Layer.Ground, entries => GroundLayer.PlanAsync(request, context, source, progress, entries, token, waterPlan, groundNotes, terrain,
-                (roads?.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(paths?.Network.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(rail?.Tracks.Submissions ?? Enumerable.Empty<RoadSubmission>()))).ConfigureAwait(false);
+                (roads?.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(paths?.Network.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(rail?.Tracks.Submissions ?? Enumerable.Empty<RoadSubmission>()), rain)).ConfigureAwait(false);
             foreach (string note in groundNotes) layers.Note(Layer.Ground, note);
+
+            var fenceNotes = new List<string>();
+            RoadsPlan? fences = await layers.PlanAsync(Layer.Fences, entries => FencesLayer.PlanAsync(request, context, source, progress, waterPlan, roads, paths, rail, entries, fenceNotes, token)).ConfigureAwait(false);
+            foreach (string note in fenceNotes) layers.Note(Layer.Fences, note);
 
             // Trees keep clear of everything planned before them: water and road corridors; path and
             // rail corridors are added here with one NetworkCorridors call each as those Layers come.
@@ -126,10 +155,18 @@ namespace WorldEngine.Core.Import
             TreesPlan? trees = await layers.PlanAsync(Layer.Trees, entries =>
             {
                 var keepClear = new List<Trees.KeepClear>();
+                if (fences != null)
+                {
+                    double Width(RoadSubmission s) => 2 * (s.PrefabId == request.FencePrefab?.PrefabId
+                        ? request.FencePrefab.HalfWidth : request.HedgePrefab?.HalfWidth ?? 0);
+                    keepClear.Add(Trees.NetworkCorridors.Curves("fences and hedges", fences.Submissions.Select(s =>
+                        (s.Start, s.Control1, s.Control2, s.End, Width(s)))));
+                }
                 if (waterPlan != null) keepClear.Add(Trees.KeepClear.Water(waterPlan));
                 if (roads != null && request.RoadCatalogue != null) keepClear.Add(Trees.NetworkCorridors.Roads(roads, request.RoadCatalogue));
                 // Roads with street trees: the crowns of those trees, so the same tree cover is not planted twice.
-                if (upgrades != null && request.RoadCatalogue != null) keepClear.Add(RoadUpgradesLayer.StreetTreeCorridors(upgrades, request.RoadCatalogue));
+                if (upgrades != null && request.RoadCatalogue != null)
+                    keepClear.Add(RoadUpgradesLayer.StreetTreeCorridors(upgrades, request.RoadCatalogue));
                 if (rail != null && request.RoadCatalogue != null)
                 {
                     var widths = request.RoadCatalogue.Tracks.ToDictionary(t => t.PrefabId, t => t.WidthMeters, StringComparer.Ordinal);
@@ -142,7 +179,7 @@ namespace WorldEngine.Core.Import
                     keepClear.Add(Trees.KeepClear.Corridors("roundabouts", roundabouts.Roundabouts.Select(r =>
                         ((IReadOnlyList<Cs2HorizontalCoordinate>)new[] { new Cs2HorizontalCoordinate(r.Position.X, r.Position.Z), new Cs2HorizontalCoordinate(r.Position.X, r.Position.Z) },
                             r.RadiusMetres + 8d))));
-                return TreesLayer.PlanAsync(request, context, source, progress, entries, keepClear, token, terrain, treeNotes);
+                return TreesLayer.PlanAsync(request, context, source, progress, entries, keepClear, token, terrain, treeNotes, rain, streetTrees);
             }).ConfigureAwait(false);
             foreach (string note in treeNotes) layers.Note(Layer.Trees, note);
 
@@ -162,7 +199,7 @@ namespace WorldEngine.Core.Import
             return new ImportResult(new ImportPlan(terrain, waterPlan)
             {
                 Climate = climate,
-                Roads = roads, Paths = paths, RoadNames = names, TrafficControl = traffic, CulDeSacs = culDeSacs, Roundabouts = roundabouts, Trees = trees, Ground = ground, Rail = rail, NaturalResources = resources, OutsideConnections = connections, RoadUpgrades = upgrades, GoToTargets = GoToTargets.Plan(request, waterPlan)
+                Roads = roads, Paths = paths, Fences = fences, RoadNames = names, TrafficControl = traffic, CulDeSacs = culDeSacs, Roundabouts = roundabouts, Trees = trees, Ground = ground, Rail = rail, NaturalResources = resources, OutsideConnections = connections, RoadUpgrades = upgrades, GoToTargets = GoToTargets.Plan(request, waterPlan)
             }, layers.Report()) { Timing = timing.Snapshot() };
         }
 

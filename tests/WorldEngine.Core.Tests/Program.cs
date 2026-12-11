@@ -14,10 +14,33 @@ namespace WorldEngine.Core.Tests
     {
         public static async Task<int> Main(string[] args)
         {
+            if (args.Length == 1 && (args[0] == "transit-stops" || args[0] == "transit")) { await TransitStopsTests.Run(); return 0; }
             if (args.Length == 2 && args[0] == "record")
                 return await TestPlaces.Record(args[1]);
+            if (args.Length == 3 && args[0] == "record" && args[2] == "bathymetry")
+                return await SurroundingsBathymetryTests.Record(args[1]);
             if (args.Length == 3 && args[0] == "record" && args[2] == "climate")
                 return await TestPlaces.Record(args[1], climateOnly: true);
+            if (args.Length == 3 && args[0] == "record" && args[2] == "canopy")
+                return await RealismCommand.RecordCanopy(args[1]);
+            if (args.Length == 3 && args[0] == "record" && args[2] == "surface-water")
+                return await RealismCommand.RecordSurfaceWater(args[1]);
+            if (args.Length >= 1 && args[0] == "national-lidar")
+            {
+                try
+                {
+                    if (args.Length == 3 && args[1] == "record") return await NationalLidarTests.Record(args[2]);
+                    if (args.Length != 1)
+                    {
+                        Console.Error.WriteLine("Usage: national-lidar [record <place>]");
+                        return 2;
+                    }
+                    await NationalLidarTests.Run();
+                    return PlaceSuites.Report() ? 0 : 1;
+                }
+                catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            }
+
             if (args.Length == 1 && args[0] == "climate")
             {
                 await ClimateTests.Run();
@@ -34,6 +57,16 @@ namespace WorldEngine.Core.Tests
                 return 1;
             }
 
+            if (args.Length == 1 && args[0] == "asymmetric-streets")
+            {
+                await AsymmetricStreetsTests.Run();
+                return PlaceSuites.Report() ? 0 : 1;
+            }
+            if (args.Length == 1 && args[0] == "street-lane-fill")
+            {
+                await StreetLaneFillTests.Run();
+                return PlaceSuites.Report() ? 0 : 1;
+            }
             int checks = 0;
             if (args.Length == 2 && args[0] == "honolulu-diagnose")
                 // Diagnostic: H-1 and Pali Highway in the Honolulu recording at a smoothing (Off, Light, Strong).
@@ -220,9 +253,9 @@ namespace WorldEngine.Core.Tests
                 return await PlanFingerprint.Place(args[1], timing: true, timingLimit: limit,
                     expectedPath: args.Length == 4 ? args[3] : null, streets: args[0] == "time-streets");
             }
-            if (args.Length == 3 && args[0] == "ground-pictures")
+            if ((args.Length == 3 || (args.Length == 4 && args[3] == "--mapped-ground")) && args[0] == "ground-pictures")
                 // Pictures of a recorded place's planned ground paint, its blockiness and the Ground step's time (ticket #97).
-                return await GroundPictures.Run(args[1], args[2]);
+                return await GroundPictures.Run(args[1], args[2], previewMappedGroundPaint: args.Length == 4);
             if (args.Length == 1 && args[0] == "coastline")
             {
                 // Only the coastline suite (ticket #109).
@@ -232,6 +265,13 @@ namespace WorldEngine.Core.Tests
             if ((args.Length == 3 || args.Length == 5) && args[0] == "coast-pictures")
                 // Pictures of a recorded place's planned coast against the mapped one (ticket #109); optionally centred on a latitude and longitude.
                 return await CoastlineTests.Pictures(args[1], args[2], args.Length == 5 ? args[3] : null, args.Length == 5 ? args[4] : null);
+            if (args.Length == 2 && args[0] == "realism")
+                return await RealismCommand.Run(args[1]);
+            if (args.Length == 1 && args[0] == "realism-tests")
+            {
+                try { Console.WriteLine("realism checks: " + await RealismTests.Run()); return PlaceSuites.Report() ? 0 : 1; }
+                catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            }
             if (args.Length >= 2 && args.Length <= 3 && args[0] == "fingerprint")
                 // A hash of each Layer's plan and report for a recorded place at "Everything" (ticket #89):
                 // a change that only makes planning faster must not change any of them.
@@ -282,6 +322,8 @@ namespace WorldEngine.Core.Tests
                 try { await ScaleTests.Run(); return PlaceSuites.Report() ? 0 : 1; }
                 catch (Exception ex) { Console.Error.WriteLine("WorldEngine.Core scale tests: FAIL"); Console.Error.WriteLine(ex); return 1; }
             }
+            if (args.Length == 1 && args[0] == "fences")
+                return await FencesTests.Run() > 0 ? 0 : 1;
             if (args.Length == 1 && args[0] == "panel")
             {
                 // Only the panel model suite (ticket #91).
@@ -348,6 +390,21 @@ namespace WorldEngine.Core.Tests
                 try { await TreesPlaceTests.Run(); await TreeSpeciesPlaceTests.Run(); await TreeClimatePlaceTests.Run(); await TreesAfterNetworksTests.Run(); return PlaceSuites.Report() ? 0 : 1; }
                 catch (Exception ex) { Console.Error.WriteLine("WorldEngine.Core trees tests: FAIL"); Console.Error.WriteLine(ex); return 1; }
             }
+            if ((args.Length == 1 || args.Length == 2) && args[0] == "bathymetry")
+            {
+                try
+                {
+                    Console.WriteLine("Bathymetry checks: " + await SurroundingsBathymetryTests.Run(args.Length == 2 ? args[1] : null));
+                    return PlaceSuites.Report() ? 0 : 1;
+                }
+                catch (Exception ex) { Console.Error.WriteLine("WorldEngine.Core bathymetry: FAIL"); Console.Error.WriteLine(ex); return 1; }
+            }
+            if (args.Length == 1 && args[0] == "surroundings")
+            {
+                // Only the elevation source, surroundings and smoothing suites.
+                try { Console.WriteLine("surroundings: " + (Checkpoint11CTerrainTests.Run() + await SurroundingsAndSmoothingTests.Run()) + " checks"); return 0; }
+                catch (Exception ex) { Console.Error.WriteLine("WorldEngine.Core surroundings: FAIL"); Console.Error.WriteLine(ex); return 1; }
+            }
             if (args.Length == 1 && args[0] == "terrain")
             {
                 // Only the terrain sampling suite.
@@ -379,7 +436,7 @@ namespace WorldEngine.Core.Tests
             }
             if (args.Length == 1 && args[0] == "road-spread")
             {
-                try { RoadSpreadTests.Run(); DoubledRoadsTests.Run(); NewPlantsTests.Run(); MappedTreesTests.Run(); return 0; }
+                try { RoadSpreadTests.Run(); DoubledRoadsTests.Run(); NewPlantsTests.Run(); MappedTreesTests.Run(); ParkingLotsTests.Run(); return 0; }
                 catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
             }
             if (args.Length == 1 && args[0] == "shape-repair")
@@ -460,7 +517,10 @@ namespace WorldEngine.Core.Tests
                 checks += RoadBuilderRecipeTests.Run();
                 checks += await RoadBuilderRecipeTests.Places();
                 checks += await SurroundingsAndSmoothingTests.Run();
+                checks += await SurroundingsBathymetryTests.Run();
                 checks += await RoadsLayerTests.Run();
+                checks += await AsymmetricStreetsTests.Run();
+                checks += await StreetLaneFillTests.Run();
                 checks += BridgeProfileTests.Run();
                 checks += await BridgesTests.Run();
                 checks += await HonoluluJunctionTests.Run();
@@ -491,6 +551,8 @@ namespace WorldEngine.Core.Tests
                 checks += DoubledRoadsTests.Run();
                 checks += NewPlantsTests.Run();
                 checks += MappedTreesTests.Run();
+                checks += await FencesTests.Run();
+                checks += ParkingLotsTests.Run();
                 checks += await ShapeRepairTests.Places();
                 checks += await DivergeStemsTests.Places();
                 checks += FoldRepairTests.Run();
@@ -508,6 +570,7 @@ namespace WorldEngine.Core.Tests
                 checks += PreviewShapeRepairTests.Run();
                 checks += await JunctionsTests.Run();
                 checks += DrivabilityTests.Run();
+                checks += await RealismTests.Run();
                 checks += RoadBumpsTests.Run();
                 checks += await RoadBumpsTests.Places();
                 checks += await RoadNamesTests.Run();
@@ -518,6 +581,7 @@ namespace WorldEngine.Core.Tests
                 checks += await RoundaboutsTests.Run();
                 checks += await ScaleTests.Run();
                 checks += await DetailLevelTests.Run();
+                checks += await NationalLidarTests.Run();
                 checks += await BestEffortImportTests.Run();
                 checks += await RoadSourcesTests.Run();
                 checks += await DownloadBudgetTests.Run();
@@ -525,6 +589,7 @@ namespace WorldEngine.Core.Tests
                 checks += await RetryBackoffTests.Run();
                 checks += await WindowsHttpTests.Run();
                 checks += await RailTests.Run();
+                checks += await TransitStopsTests.Run();
                 checks += await PathsTests.Run();
                 checks += await OutsideConnectionsTests.Run();
                 checks += await RoadUpgradesTests.Run();

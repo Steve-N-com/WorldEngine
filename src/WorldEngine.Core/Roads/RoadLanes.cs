@@ -48,18 +48,21 @@ namespace WorldEngine.Core.Roads
         /// lane) are not travel lanes, so a road keeps one type up to its junctions.
         /// </summary>
         public static int PerDirection(RoadClass roadClass, bool link, bool oneWay, IReadOnlyDictionary<string, string> tags)
+            => MappedPerDirection(roadClass, oneWay, tags) ?? Default(roadClass, link, oneWay);
+
+        internal static int? MappedPerDirection(RoadClass roadClass, bool oneWay, IReadOnlyDictionary<string, string> tags)
         {
             if (tags == null) throw new ArgumentNullException(nameof(tags));
             int? lanes = Count(tags, "lanes");
             // Motorways keep their exit-only lanes up to the ramp that takes them.
             if (roadClass == RoadClass.Motorway || roadClass == RoadClass.MotorwayLink) tags = WithoutTurnLanes(tags);
             if (oneWay)
-                return lanes.HasValue ? Travel(lanes.Value, tags, "turn:lanes") : Default(roadClass, link, true);
+                return lanes.HasValue ? Travel(lanes.Value, tags, "turn:lanes") : null;
 
             int? forward = Count(tags, "lanes:forward"), backward = Count(tags, "lanes:backward");
             if (forward.HasValue && backward.HasValue)
                 return Math.Max(Travel(forward.Value, tags, "turn:lanes:forward"), Travel(backward.Value, tags, "turn:lanes:backward"));
-            if (!lanes.HasValue) return Default(roadClass, link, false);
+            if (!lanes.HasValue) return null;
             int shared = Count(tags, "lanes:both_ways", allowZero: true) ?? (lanes.Value >= 3 && lanes.Value % 2 == 1 ? 1 : 0);
             int each = Math.Max(1, (lanes.Value - shared) / 2);
             // Turn lanes tagged per direction come off that direction.

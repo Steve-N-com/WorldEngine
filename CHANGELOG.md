@@ -1,5 +1,75 @@
 # Change log
 
+## 0.9.0-beta.7
+
+### Roads
+
+- Divided streets become one road with a median, instead of two carriageways pinched together at junctions. Highways stay divided.
+- Side-by-side raised roads merge into one deck instead of overlapping.
+- Roads mapped inside buildings above the ground, such as bus terminal floors, are built raised instead of as tunnels. Nearby streets no longer sink into deep cuts.
+
+### Fences
+
+- One unreadable built-up area no longer removes every fence on the map. Only fences near it are left out.
+
+### Known limits
+
+- Stacked roads inside large buildings can sit closer together than the game allows, and some underground ramps there are left out. The report lists each one.
+- Covered rail yards can show as open trenches.
+
+## 0.9.0-beta.6
+
+- The parking trial builds lots a little at a time so large imports stay responsive. It starts with the largest lots and lists anything left out.
+- Fences and hedges download more reliably. If part of the map is unavailable, the import keeps what it can download.
+- Mild dry places such as coastal Southern California get greener ground and a more varied mix of trees. Cactus and agave are accents in town.
+
+## 0.9.0-beta.5
+
+### New looks
+
+- Mapped rock, scree and tidal-flat ground paint, fences and hedges, and the real sea floor are on by default. Each can be switched off.
+- Mapped trees grow at their OpenStreetMap locations. Gardens and mangroves get trees, and dry climates get vegetation better suited to the region.
+
+### Terrain
+
+- National lidar terrain is now the default where available in Japan and the Netherlands. Dutch building and water gaps are filled from the surrounding ground, with a blend into fallback terrain at the coverage edge.
+- Light smoothing keeps more low embankments and gentle rises. Where USGS elevation has no coverage, the Import falls back to Copernicus.
+
+### Roads and parking
+
+- Try **Parking lots (trial)** under **Advanced → Roads**. It builds usable parking spaces on mapped surface lots and adds aisles where needed. Rows are straighter and line up across neighbouring aisles.
+- Streets can match unequal lane counts in each direction. Where lane counts are missing, short links can take them from the connected street.
+- The legacy highway junction merge now respects the 20 m move limit. One Honolulu H201 fallback merge retains a documented 10.8 m sideways move.
+
+### Removed
+
+- The canopy tree preview and Decorative buildings were dropped.
+- The Transit stops Layer is held back until it works reliably. Rail and tram tracks are still available.
+
+### Fixes
+
+- Short street links and coastal bridge approaches are more likely to stay connected. Paired through roads at Honolulu's Ward junctions keep their separate approaches.
+- The road re-check ignores obstructions that only block the editor and reports what a refused road would hit.
+
+## 0.9.0-beta.4
+
+- Fixed: with port content installed, whole towns were built with harbour
+  gate roads instead of streets. Roads that belong to a building are never
+  used as streets.
+- A steep mountain torrent is carved as a dry bed instead of holding water
+  that stood metres deep on the slope and flooded the valley below
+  (Lauterbrunnen, Hanalei, Taesch).
+- Tight bends are eased, within 10 m of the mapped line, instead of leaving
+  a gap in the road; the two ends of a hairpin become one junction.
+- The water takes its look from the place: turquoise in the tropics, deep
+  blue on hot-summer Mediterranean coasts, murky on maps that are mostly a
+  big river, milky in glacier valleys, the fjord look on polar coasts.
+  Everywhere else it is unchanged.
+- The map theme follows the continent: North American in the Americas,
+  European elsewhere.
+- The code is now under the GNU General Public License, version 3. Earlier
+  versions were released under the MIT licence.
+
 ## 0.9.0-beta.3
 
 - Works with Cities: Skylines II 1.7.0. Earlier versions of the mod do not

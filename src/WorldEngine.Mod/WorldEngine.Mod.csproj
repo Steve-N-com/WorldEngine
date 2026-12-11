@@ -6,7 +6,7 @@
     <!-- Also in ui/WorldEngine.UI/mod.json, Properties/PublishConfiguration.xml and Core's ClientIdentity.Version.
          The SDK makes AssemblyVersion and FileVersion 0.9.0.0 from it (no "-beta.1"); the informational
          version keeps the full text plus the commit, and the panel and the problem report show that. -->
-    <Version>0.9.0-beta.3</Version>
+    <Version>0.9.0-beta.7</Version>
     <Description>WorldEngine: builds a real place in the CS2 Map Editor</Description>
     <PublishConfigurationPath>Properties\PublishConfiguration.xml</PublishConfigurationPath>
     <Nullable>enable</Nullable>

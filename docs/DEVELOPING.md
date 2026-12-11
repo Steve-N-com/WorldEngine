@@ -38,7 +38,7 @@ This proves only that the code compiles.
 
 ## Version
 
-The version, now 0.9.0-beta.3, is written in four places, which must agree:
+The version, now 0.9.0-beta.7, is written in four places, which must agree:
 
 - `src/WorldEngine.Mod/WorldEngine.Mod.csproj` (`Version`). The SDK makes the
   assembly and file versions 0.9.0.0 from it and keeps the full text, with the

@@ -40,7 +40,7 @@ namespace WorldEngine.Core.Tests
 
         // A ring of radius 14 m round (0,0) in four quarter ways (junction=roundabout), with four
         // tertiary roads arriving from the west, east, south and north.
-        private static SyntheticOsm FourArmRing(double radius, int firstWay = 100)
+        internal static SyntheticOsm FourArmRing(double radius, int firstWay = 100)
         {
             var osm = new SyntheticOsm();
             for (int i = 0; i < 8; i++)

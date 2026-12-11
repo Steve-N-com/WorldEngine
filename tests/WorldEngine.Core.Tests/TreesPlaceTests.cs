@@ -1,11 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using WorldEngine.Core.Geodesy;
 using WorldEngine.Core.Geometry;
 using WorldEngine.Core.Import;
+using WorldEngine.Core.Roads;
+using WorldEngine.Core.Trees;
 
 namespace WorldEngine.Core.Tests
 {
@@ -24,10 +29,193 @@ namespace WorldEngine.Core.Tests
             checks += ThinningIsEvenAcrossTheMap();
             checks += await TheSameRequestGivesTheSameTrees();
             checks += await DavisParksAndOrchardsGetTrees();
+            checks += await MappedTreesNeedNoLandCover();
+            checks += await PartialStreetTreesAreNotPlanted();
+            checks += await MappedTreesStayOffBuildings();
+            checks += await DavisGetsMappedTrees();
             checks += await AFailedCoverDownloadLeavesTheOtherLayersIntact();
             checks += AKeepClearAreaRemovesTheTreesInside();
             Console.WriteLine("Trees place tests: PASS (" + checks + " checks)");
             return checks;
+        }
+
+        private static async Task<int> MappedTreesNeedNoLandCover()
+        {
+            TestPlace place = TestPlaces.Davis;
+            var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Trees }, 512);
+            ImportResult result = await ImportPlanner.PlanAsync(request, new MappedTreeSource(), null, CancellationToken.None);
+            TreesPlan? trees = result.Plan.Trees;
+            Check(trees != null && trees.Count == 4 && Enumerable.Range(0, trees.Count).All(i => trees.Origin(i) == TreeOrigin.Mapped),
+                "one mapped single tree and a three-tree row appear without land cover: " + Reasons(result));
+            Check(trees!.MappedSourceId(0) == "osm:node:1" && Math.Abs(trees.X(0)) < 0.01 && Math.Abs(trees.Z(0)) < 0.01,
+                "the single tree is planted at its source point");
+            Check(Enumerable.Range(1, 3).All(i => trees.MappedSourceId(i) == "osm:way:1" && Math.Abs(trees.Z(i) - 11.1f) < 0.1f)
+                && Enumerable.Range(2, 2).All(i => Math.Abs(trees.X(i) - trees.X(i - 1) - 8.7f) < 0.2f),
+                "the row follows its source line with roughly eight metres between trees");
+            Check(trees.MappedGenus(1) == TreeGenus.Pine, "the mapped row keeps its source genus");
+            LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Trees);
+            ReportEntry single = report.Entries.Single(e => e.Feature == "osm:node:1");
+            Check(single.Outcome == Outcome.Built && single.Count == 1, "one mapped tree is counted as one built source feature");
+            ReportEntry row = report.Entries.Single(e => e.Feature == "osm:way:1");
+            Check(row.Outcome == Outcome.Approximated && row.Count == 1 && row.Reason.Contains("3 trees"),
+                "a row is one approximated source feature with the number of generated trees in its reason");
+            Check(report.Notes.Any(note => note.Contains("building footprints could not be checked")),
+                "mapped trees report when footprint coverage is unavailable");
+            return 7;
+        }
+
+        private static async Task<int> PartialStreetTreesAreNotPlanted()
+        {
+            TestPlace place = TestPlaces.Davis;
+            var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Trees }, 512);
+            var source = new MappedTreeSource(xml: @"<osm>
+<node id=""1"" lat=""38.5449"" lon=""-121.7405""><tag k=""natural"" v=""tree""/></node>
+<remark>runtime error: query timed out</remark>
+</osm>");
+            ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            Check(result.Plan.Trees == null && result.Report.Layers.Single(l => l.Layer == Layer.Trees).Entries.Any(
+                e => e.Feature == "Mapped trees" && e.Outcome == Outcome.Skipped && e.Reason.Contains("incomplete")),
+                "an Overpass remark makes the whole mapped-tree response unusable");
+            return 1;
+        }
+
+        private static async Task<int> MappedTreesStayOffBuildings()
+        {
+            const double lat = 0.032958982557301, lon = 0.032958984375;
+            var request = new ImportRequest(lat, lon, new[] { Layer.Trees }, 256);
+            var source = new MappedTreeSource(new BuildingTileSource(), @"<osm>
+<node id=""1"" lat=""0.032958982557301"" lon=""0.032958984375""><tag k=""natural"" v=""tree""/></node>
+<node id=""2"" lat=""0.032958982557301"" lon=""0.03311170""><tag k=""natural"" v=""tree""/></node>
+<node id=""3"" lat=""0.032958982557301"" lon=""0.03280627""/>
+<way id=""1""><nd ref=""3""/><nd ref=""2""/><tag k=""natural"" v=""tree_row""/></way>
+</osm>");
+            ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            TreesPlan trees = result.Plan.Trees ?? throw new Exception("The open spots should still be planted");
+            Check(trees.Count == 3 && trees.MappedSourceId(0) == "osm:node:2"
+                && Enumerable.Range(1, 2).All(i => trees.MappedSourceId(i) == "osm:way:1" && Math.Abs(trees.X(i)) > 12),
+                "the tree inside the building and the row's two interior spots are removed while the adjacent trees stay");
+            LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Trees);
+            Check(report.Entries.Any(e => e.Feature == "osm:node:1" && e.Outcome == Outcome.Skipped && e.Reason == "kept clear of buildings"),
+                "the tree inside the footprint is accounted for");
+            ReportEntry row = report.Entries.Single(e => e.Feature == "osm:way:1");
+            Check(row.Outcome == Outcome.Approximated && row.Count == 1 && row.Reason.Contains("2 trees")
+                && row.Reason.Contains("kept clear of buildings"), "the partially planted row is accounted for once");
+            return 3;
+        }
+
+        private sealed class BuildingTileSource : ISourceData
+        {
+            // One z14 building polygon, a 40 x 40 tile-unit square around the map centre.
+            private static readonly byte[] Tile = Convert.FromHexString("1a240a086275696c64696e67121308011803220d09d81fd81f1a500000504f000f2880207802");
+
+            public Task<SourceResponse> FetchAsync(Providers.Networking.DownloadRequestSpec request, CancellationToken token) =>
+                Task.FromResult(request.Identity.Provider.ProviderId.Value == "openfreemap"
+                    && request.Identity.StableResourceIdentity == "planet/14/8193/8190"
+                    ? SourceResponse.Content(() => new MemoryStream(Tile))
+                    : SourceResponse.Failed(null, "unavailable in this fixture"));
+        }
+
+        private sealed class MappedTreeSource : ISourceData
+        {
+            private readonly ISourceData? _other;
+            private readonly string _xml;
+
+            public MappedTreeSource(ISourceData? other = null, string? xml = null)
+            {
+                _other = other;
+                _xml = xml ?? @"<osm>
+<node id=""1"" lat=""38.5449"" lon=""-121.7405""><tag k=""natural"" v=""tree""/></node>
+<node id=""2"" lat=""38.5450"" lon=""-121.7405""/><node id=""3"" lat=""38.5450"" lon=""-121.7402""/>
+<way id=""1""><nd ref=""2""/><nd ref=""3""/><tag k=""natural"" v=""tree_row""/><tag k=""genus"" v=""Pinus""/></way>
+</osm>";
+            }
+
+            public Task<SourceResponse> FetchAsync(Providers.Networking.DownloadRequestSpec request, CancellationToken token)
+            {
+                if (request.Identity.Provider.DatasetId.Value == "osm-street-trees")
+                    return Task.FromResult(SourceResponse.Content(() => new MemoryStream(Encoding.UTF8.GetBytes(_xml))));
+                return _other?.FetchAsync(request, token) ?? Task.FromResult(SourceResponse.Failed(null, "unavailable in this fixture"));
+            }
+        }
+
+        private static async Task<int> DavisGetsMappedTrees()
+        {
+            TestPlace place = TestPlaces.Davis;
+            if (TestPlaces.OpenRecording(place) == null) return 0;
+            var source = new StreetTreeRecording(new RecordedSourceData(TestPlaces.RecordingFolder(place), allowSameArea: true));
+            RoadCatalogue catalogue = RailTests.FixtureCatalogue();
+            var request = new ImportRequest(place.Latitude, place.Longitude,
+                new[] { Layer.Water, Layer.Roads, Layer.Rail, Layer.Trees }, place.MapSizeMetres)
+            {
+                RoadCatalogue = catalogue, TreeDensity = TreeDensity.Low, RoadRetryPause = TimeSpan.Zero
+            };
+            ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            TreesPlan trees = result.Plan.Trees ?? throw new Exception("Davis has no tree plan: " + Reasons(result));
+            int[] mapped = Enumerable.Range(0, trees.Count).Where(i => trees.Origin(i) == TreeOrigin.Mapped).ToArray();
+            Check(mapped.Length >= 1000, "Davis plants its mapped trees as their own origin: " + mapped.Length + "; " + Reasons(result));
+            var context = Context(place);
+            var singles = (source.Answer ?? throw new Exception("No Davis OSM tree response")).Root!.Elements("node")
+                .Where(n => n.Elements("tag").Any(t => (string?)t.Attribute("k") == "natural" && (string?)t.Attribute("v") == "tree"))
+                .ToDictionary(n => "osm:node:" + (string?)n.Attribute("id"), n => context.RealToCS2(new Wgs84Coordinate(
+                    (double)n.Attribute("lat")!, (double)n.Attribute("lon")!)), StringComparer.Ordinal);
+            Check(mapped.Where(i => trees.MappedSourceId(i)!.StartsWith("osm:node:", StringComparison.Ordinal))
+                .All(i => singles.TryGetValue(trees.MappedSourceId(i)!, out Cs2HorizontalCoordinate p)
+                    && Math.Abs(trees.X(i) - p.X) < 0.01 && Math.Abs(trees.Z(i) - p.Z) < 0.01), "mapped single trees stay within 1 cm of their OSM points");
+
+            RoadsPlan roads = result.Plan.Roads ?? throw new Exception("Davis has no road plan");
+            WaterPlan water = result.Plan.Water ?? throw new Exception("Davis has no water plan");
+            RailPlan rail = result.Plan.Rail ?? throw new Exception("Davis has no rail plan");
+            KeepClear roadClear = NetworkCorridors.Roads(roads, catalogue);
+            var widths = catalogue.Tracks.ToDictionary(t => t.PrefabId, t => t.WidthMeters, StringComparer.Ordinal);
+            KeepClear railClear = NetworkCorridors.Curves("rail", rail.Tracks.Submissions.Select(s =>
+                (s.Start, s.Control1, s.Control2, s.End, widths[s.PrefabId])));
+            Check(rail.Tracks.Submissions.Count > 0 && mapped.All(i => !water.IsWaterAt(trees.X(i), trees.Z(i))
+                && !roadClear.Contains(trees.X(i), trees.Z(i)) && !railClear.Contains(trees.X(i), trees.Z(i))),
+                "mapped trees stay clear of planned roads, rail and water");
+            LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Trees);
+            var mappedOutcomes = report.Entries.Where(e => e.Feature.StartsWith("osm:", StringComparison.Ordinal))
+                .ToDictionary(e => e.Feature, StringComparer.Ordinal);
+            Check(mappedOutcomes.Count >= singles.Count && mappedOutcomes.Values.All(e => e.Count == 1)
+                && mapped.All(i => mappedOutcomes[trees.MappedSourceId(i)!].Outcome ==
+                    (trees.MappedSourceId(i)!.StartsWith("osm:node:", StringComparison.Ordinal) ? Outcome.Built : Outcome.Approximated))
+                && mappedOutcomes.Values.Any(e => e.Outcome == Outcome.Skipped && e.Reason == "kept clear of roads"),
+                "the Trees report counts each mapped source once and explains those kept clear of roads");
+            Check(trees.Count <= TreeScatter.Cap(request.TreeDensity), "the combined Trees plan stays within the density cap");
+
+            KeepClear nearMapped = KeepClear.Corridors("mapped trees", mapped.Select(i =>
+            {
+                var p = new Cs2HorizontalCoordinate(trees.X(i), trees.Z(i));
+                return ((IReadOnlyList<Cs2HorizontalCoordinate>)new[] { p, p }, 2.99d);
+            }));
+            Check(Enumerable.Range(0, trees.Count).Where(i => trees.Origin(i) != TreeOrigin.Mapped)
+                .All(i => !nearMapped.Contains(trees.X(i), trees.Z(i))), "scattered trees leave room for mapped trees");
+            Check(report.Entries.Any(e => e.Feature == "Scattered trees near mapped trees" && e.Outcome == Outcome.Skipped),
+                "the Trees report counts scattered spots removed around mapped trees");
+
+            ImportResult replay = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+            string fingerprint = PlanFingerprint.Of(trees);
+            Check(fingerprint == PlanFingerprint.Of(replay.Plan.Trees)
+                && PlanFingerprint.Of(report) == PlanFingerprint.Of(replay.Report.Layers.Single(l => l.Layer == Layer.Trees)),
+                "the Davis recording produces the same trees and report on replay");
+            int placedSingles = mapped.Count(i => trees.MappedSourceId(i)!.StartsWith("osm:node:", StringComparison.Ordinal));
+            Console.WriteLine("  Davis mapped trees: " + mapped.Length + " planted (" + placedSingles + " singles, "
+                + (mapped.Length - placedSingles) + " from rows); " + singles.Count + " source singles; fingerprint " + fingerprint);
+            return 8;
+        }
+
+        private sealed class StreetTreeRecording : ISourceData
+        {
+            private readonly ISourceData _recorded;
+            public StreetTreeRecording(ISourceData recorded) { _recorded = recorded; }
+            public XDocument? Answer { get; private set; }
+
+            public async Task<SourceResponse> FetchAsync(Providers.Networking.DownloadRequestSpec request, CancellationToken token)
+            {
+                SourceResponse response = await _recorded.FetchAsync(request, token);
+                if (response.Succeeded && request.Identity.Provider.DatasetId.Value == "osm-street-trees")
+                    using (Stream stream = response.OpenRead()) Answer = XDocument.Load(stream);
+                return response;
+            }
         }
 
         private static async Task<int> InnsbruckForestsGetTreesAndWaterGetsNone()
@@ -44,11 +232,12 @@ namespace WorldEngine.Core.Tests
             for (int i = 0; i < trees.Count; i++) if (water.IsWaterAt(trees.X(i), trees.Z(i))) wet++;
             Check(wet == 0, "no tree stands on the sea, a lake, a river or a canal: " + wet + " do");
 
-            // The forest on the Paschberg south-east of the city is wooded; the old town is not.
+            // The forest on the Paschberg south-east of the city is wooded; the old town only has the scattered garden and street
+            // trees built-up land gets (15% of its spots since 2026-12-06, when a leafy town came out bare).
             int forest = Near(trees, context, 47.2470, 11.4220, 250);
             int oldTown = Near(trees, context, 47.2685, 11.3935, 250);
             Check(forest > 200, "the Paschberg forest has trees: " + forest);
-            Check(oldTown < forest / 10, "the old town has hardly any: " + oldTown + " against " + forest + " in the forest");
+            Check(oldTown < forest / 4, "the old town has few, as built-up land does: " + oldTown + " against " + forest + " in the forest");
             return 4;
         }
 
@@ -60,22 +249,33 @@ namespace WorldEngine.Core.Tests
             foreach (TreeDensity density in new[] { TreeDensity.Low, TreeDensity.Medium, TreeDensity.High })
             {
                 if (density == TreeDensity.Low) previous = 0;
-                ImportResult? result = await Plan(place, density, Layer.Water, Layer.Trees);
-                if (result == null) continue;
+                ISourceData? source = TestPlaces.OpenRecording(place);
+                if (source == null) continue;
+                bool testMappedPriority = place == TestPlaces.Innsbruck && density == TreeDensity.High;
+                if (testMappedPriority)
+                    source = new MappedTreeSource(source, @"<osm><node id=""1"" lat=""47.272"" lon=""11.393""><tag k=""natural"" v=""tree""/></node></osm>");
+                var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Water, Layer.Trees }, place.MapSizeMetres) { TreeDensity = density };
+                ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
                 TreesPlan trees = result.Plan.Trees ?? throw new Exception("no tree plan: " + Reasons(result));
                 int cap = Trees.TreeScatter.Cap(density);
                 LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Trees);
                 Check(trees.Count <= cap, density + ": " + trees.Count + " trees within the cap of " + cap);
                 Check(trees.Count > previous, density + " places more trees than the density below: " + trees.Count + " against " + previous);
-                Check(report.Built == trees.Count, density + ": the report counts every tree as built: " + report.Built + " of " + trees.Count);
+                int rowTrees = Enumerable.Range(0, trees.Count).Count(i => trees.MappedSourceId(i)?.StartsWith("osm:way:", StringComparison.Ordinal) == true);
+                Check(report.Built == trees.Count - rowTrees, density + ": the report counts scattered and single trees as built; rows are approximated");
                 ReportEntry? thinned = report.Entries.SingleOrDefault(e => e.Feature == "Trees over the density cap");
                 if (trees.Count == cap)
                     Check(thinned != null && thinned.Outcome == Outcome.Skipped && thinned.Reason.Contains(cap.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)),
                         density + ": the thinned trees are reported with the cap: " + Reasons(result));
                 Console.WriteLine("  " + place.Name + " trees at " + density + ": " + trees.Count + (thinned != null ? " (" + thinned.Count + " thinned)" : ""));
                 // Decision of 2026-11-12: High allows 1.5 million trees at 6 m spacing. Innsbruck's forested mountains fill the cap.
-                if (place == TestPlaces.Innsbruck && density == TreeDensity.High)
+                if (testMappedPriority)
+                {
                     Check(trees.Count == cap, "Innsbruck reaches the High cap: " + trees.Count);
+                    Check(Enumerable.Range(0, trees.Count).Any(i => trees.MappedSourceId(i) == "osm:node:1"),
+                        "the mapped tree is kept when the scattered trees reach the cap");
+                    checks += 2;
+                }
                 previous = trees.Count;
                 checks += 3;
             }

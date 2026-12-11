@@ -28,6 +28,8 @@ namespace WorldEngine.Mod.Import
     {
         private enum Step { Idle, Planning, Applying }
 
+        private bool _editorMap;
+
         /// <summary>Frames between the heightmap write and the sea refill, so the terrain has taken the new heights.</summary>
         private const int SeaRefillDelayFrames = 3;
 
@@ -64,7 +66,9 @@ namespace WorldEngine.Mod.Import
         private volatile string _latestProgress = string.Empty;
         private EntityQuery _existingEdges;
         private EntityQuery _existingTrees;
+        private EntityQuery _existingBuildings;
         private readonly System.Diagnostics.Stopwatch _layerTimer = new System.Diagnostics.Stopwatch();
+        private long _lastImportFrame;
         private readonly System.Diagnostics.Stopwatch _importTimer = new System.Diagnostics.Stopwatch();
         private readonly Dictionary<Layer, TimeSpan> _applyTiming = new Dictionary<Layer, TimeSpan>();
         private ImportPlanningTiming? _planningTiming;
@@ -87,6 +91,11 @@ namespace WorldEngine.Mod.Import
             _existingTrees = GetEntityQuery(new EntityQueryDesc
             {
                 All = new[] { ComponentType.ReadOnly<Game.Objects.Tree>() },
+                None = new[] { ComponentType.ReadOnly<Game.Tools.Temp>(), ComponentType.ReadOnly<Game.Common.Deleted>() }
+            });
+            _existingBuildings = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<Game.Buildings.Building>() },
                 None = new[] { ComponentType.ReadOnly<Game.Tools.Temp>(), ComponentType.ReadOnly<Game.Common.Deleted>() }
             });
             // The whole panel as one JSON string (PanelView.ToJson), pushed when it changes.
@@ -139,7 +148,7 @@ namespace WorldEngine.Mod.Import
         private void SetLayer(string payload)
         {
             string[] parts = (payload ?? string.Empty).Split('|');
-            if (_step != Step.Idle || parts.Length != 2 || !Enum.TryParse(parts[0], out Layer layer) || !Enum.IsDefined(typeof(Layer), layer)) return;
+            if (_step != Step.Idle || parts.Length != 2 || !Enum.TryParse(parts[0], out Layer layer) || !ImportPlan.ApplyOrder.Contains(layer)) return;
             if (parts[1] == "true") _selected.Add(layer); else _selected.Remove(layer);
         }
 
@@ -194,7 +203,7 @@ namespace WorldEngine.Mod.Import
             if (_step == Step.Idle && DateTime.UtcNow >= _nextContentCheck)
             {
                 _nextContentCheck = DateTime.UtcNow.AddSeconds(0.5);
-                _panel.MapHasContent = _existingEdges.CalculateEntityCount() > 0 || _existingTrees.CalculateEntityCount() > 0;
+                _panel.MapHasContent = !_existingEdges.IsEmpty || !_existingTrees.IsEmpty || !_existingBuildings.IsEmpty;
             }
             _panel.Busy = _step != Step.Idle;
             _panel.CancelRequested = _cancel?.IsCancellationRequested == true;
@@ -207,6 +216,7 @@ namespace WorldEngine.Mod.Import
             _panel.RoadClasses = _roadClasses;
             _panel.RecheckBuiltRoads = _recheckBuiltRoads;
             _panel.DiagnosticTables = _diagnosticTables;
+            _panel.ParkingLots = _step == Step.Idle ? _wantParkingLots : ParkingRequested;
             _panel.MapSizeMetres = PlayableWidth();
             _panel.Elapsed = _importTimer.Elapsed;
             // The time left needs when each step began (ticket #93).
@@ -241,6 +251,13 @@ namespace WorldEngine.Mod.Import
         protected override void OnUpdate()
         {
             base.OnUpdate();
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_lastImportFrame != 0)
+            {
+                double seconds = (double)(now - _lastImportFrame) / System.Diagnostics.Stopwatch.Frequency;
+                if (seconds >= 3d) ImportLog.Write("Slow Import frame during " + _panel.Step + ": " + seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s");
+            }
+            _lastImportFrame = _step == Step.Idle ? 0 : now;
             _inlandWriter.Settle();
             StepWaterWatch();
             StepPlaceCheck();
@@ -262,6 +279,7 @@ namespace WorldEngine.Mod.Import
             _culDeSacs?.KeepActiveTool();
             _traffic?.KeepActiveTool();
             _upgrades?.KeepActiveTool();
+            _transitStops?.KeepActiveTool();
             _recheck?.KeepActiveTool();
         }
 
@@ -357,12 +375,15 @@ namespace WorldEngine.Mod.Import
                     }
                     if (_applyIndex >= _applies.Count)
                     {
+                        if (!StepParking()) return;
                         // The panel's last steps: the water check, then the road warnings and the check of built roads (its own step only when switched on).
                         if (_request!.Includes(Layer.Water)) ShowStep(ImportStep.WaterCheck);
                         if (!StepWaterCheck()) return;
                         if (_request.Includes(Layer.Roads) && _recheckBuiltRoads) ShowStep(ImportStep.RoadCheck);
                         if (!StepRoadWarnings() || !StepRoadRecheck()) return;
                         ExtendStartTiles();
+                        if (_editorMap && ImportExperiments.SignBuilderSurvivalPoint is Unity.Mathematics.float2 signPoint)
+                            SignBuilderSurvival.Place(World, signPoint);
                         End(ImportEnd.Finished, _report);
                         return;
                     }
@@ -424,11 +445,12 @@ namespace WorldEngine.Mod.Import
             if (plan.RoadUpgrades != null) yield return new LayerApply(Layer.RoadUpgrades, () => ApplyRoadUpgrades(plan.RoadUpgrades, plan.Roads), StopRoadUpgrades);
             // Naming only names roads already built and is short, so a Cancel lets it finish.
             if (plan.RoadNames != null) yield return new LayerApply(Layer.RoadNames, () => ApplyRoadNames(plan.RoadNames), () => true);
+            if (plan.Fences != null) yield return new LayerApply(Layer.Fences, () => ApplyFences(plan.Fences), StopFences);
             // Trees come after every network Layer, so they can be kept off them. A Cancel drops the rest.
             if (plan.Trees != null) yield return new LayerApply(Layer.Trees, () => ApplyTrees(plan.Trees));
             // The game counts the planted trees as forest. A Cancel drops the wait for the read-back.
             if (plan.NaturalResources != null) yield return new LayerApply(Layer.NaturalResources, () => ApplyNaturalResources(plan.NaturalResources));
-            if (plan.Climate != null) yield return new LayerApply(Layer.Climate, () => ApplyClimate(plan.Climate));
+            if (plan.Climate != null) yield return new LayerApply(Layer.Climate, () => ApplyClimate(plan.Climate, plan.Water));
         }
 
         private WaterPlan? _startTilesWater;
@@ -450,10 +472,23 @@ namespace WorldEngine.Mod.Import
             }
         }
 
-        private bool ApplyClimate(ClimatePlan plan)
+        private bool ApplyClimate(ClimatePlan plan, WorldEngine.Core.Import.WaterPlan? water)
         {
             ShowProgress(PanelTexts.ClimateProgress);
             _report = _report!.WithFeatureOutcome(Layer.Climate, ClimateWriter.TryWrite(World, plan));
+            _report = _report.WithNote(Layer.Climate, MapThemeWriter.TryWrite(World, plan.Centre.LatitudeDegrees, plan.Centre.LongitudeDegrees));
+            (double riverShare, double lakeShare) = WorldEngine.Core.Import.WaterLook.Shares(water);
+            string basis = " (climate " + plan.KoppenClass + (water?.HasSea == true ? ", sea" : ", no sea") + ", rivers "
+                + (riverShare * 100d).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "% and lakes "
+                + (lakeShare * 100d).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "% of the map)";
+            string? look = WorldEngine.Core.Import.WaterLook.Trial
+                ?? (WorldEngine.Core.Import.WaterLook.Enabled ? WorldEngine.Core.Import.WaterLook.Choose(plan.KoppenClass, water?.HasSea == true, riverShare, lakeShare) : null);
+            if (look == "tropical") _report = _report.WithNote(Layer.Climate, WaterLookWriter.TryWrite(World, WorldEngine.Core.Import.WaterLook.Tropical) + basis);
+            else if (look == "fjord") _report = _report.WithNote(Layer.Climate, WaterLookWriter.TryWrite(World, WorldEngine.Core.Import.WaterLook.Cold) + basis);
+            else if (WorldEngine.Core.Import.WaterLook.TrialValues(look) is WorldEngine.Core.Import.WaterLookValues values)
+                _report = _report.WithNote(Layer.Climate, WaterLookWriter.TryWriteTrial(World, look!, values) + basis);
+            else if (WorldEngine.Core.Import.WaterLook.Enabled) _report = _report.WithNote(Layer.Climate, "Water look: the map's own" + basis);
+            if (plan.WindFromDegrees is double windFrom) _report = _report.WithNote(Layer.Climate, WindWriter.TryWrite(World, windFrom));
             return true;
         }
 
@@ -512,6 +547,7 @@ namespace WorldEngine.Mod.Import
         protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, Game.GameMode mode)
         {
             base.OnGamePreload(purpose, mode);
+            _editorMap = mode == Game.GameMode.Editor;
             Abandon(ImportEnd.AbandonedMapUnloaded);
             // Each map starts clean (spec #82, story 29): no place, Scale 100%, nothing of the last Import.
             ForgetLastImport();
@@ -549,6 +585,9 @@ namespace WorldEngine.Mod.Import
             _roundaboutsStarted = false;
             _naming?.Abandon();
             _namingStarted = false;
+            if (_fencesStarted) _permanentRoads?.Abandon();
+            _fencesStarted = false;
+            _edgesBeforeFences = null;
             _plantingPlan = null;
             ForgetGround();
             ForgetNaturalResources();
@@ -592,7 +631,8 @@ namespace WorldEngine.Mod.Import
                 catch (Exception ex)
                 {
                     Mod.Log.Error("WorldEngine surroundings apply failed: " + ex);
-                    _report = _report!.WithFeatureNotApplied(Layer.Terrain, SurroundingsPlan.ReportFeature, ex.Message);
+                    _report = _report!.WithFeatureNotApplied(Layer.Terrain, SurroundingsPlan.ReportFeature, ex.Message)
+                        .WithFeatureNotApplied(Layer.Terrain, SurroundingsPlan.SeaFloorReportFeature, ex.Message);
                 }
             }
             return true;
@@ -677,11 +717,11 @@ namespace WorldEngine.Mod.Import
                 return;
             }
 
-            // A second Import on one map stacks a second network and forest on the first.
             int edges = _existingEdges.CalculateEntityCount(), trees = _existingTrees.CalculateEntityCount();
-            if (edges > 0 || trees > 0)
+            int buildings = _existingBuildings.CalculateEntityCount();
+            if (edges > 0 || trees > 0 || buildings > 0)
             {
-                Mod.Log.Warn("WorldEngine Import not started: the map already has " + edges + " net edge(s) and " + trees + " tree(s).");
+                Mod.Log.Warn("WorldEngine Import not started: the map already has " + edges + " net edge(s), " + trees + " tree(s) and " + buildings + " building(s).");
                 Refuse(ImportRefusal.MapNotEmpty);
                 return;
             }
@@ -696,6 +736,8 @@ namespace WorldEngine.Mod.Import
                     RoadClasses = _roadClasses,
                     ForceInvalidShape = _forceInvalidShape,
                     TreeDensity = _treeDensity,
+                    PreviewMappedGroundPaint = _panel.MappedGroundPaint,
+                    PreviewBathymetry = _panel.RealSeaFloor,
                     TreeSpecies = _selected.Contains(Layer.Trees) ? ReadTreeSpecies(latitude) : null,
                     SeaLevelMetres = _seaWriter.SeaLevel,
                     ResourceCellsPerSide = GameResourceCells(),
@@ -718,6 +760,7 @@ namespace WorldEngine.Mod.Import
                 + "; Layers " + string.Join(", ", request.Layers) + "; Detail level " + request.DetailLevel + "; force invalid shapes " + (request.ForceInvalidShape ? "on" : "off") + "; force roads in water " + (request.ForceInWater ? "on" : "off") + "; tree density " + request.TreeDensity
                 + "; smoothing " + request.Smoothing
                 + "; check of built roads " + (_recheckBuiltRoads ? "on" : "off") + "; diagnostic tables " + (_diagnosticTables ? "on" : "off")
+                + "; parking lots " + (_wantParkingLots ? "on" : "off")
                 + "; road-cull patch " + RoadCullPatch.Status);
             // The place check and a Go to search share the download cache with the Import: both are
             // cancelled now and their results dropped (the cache takes an answer written twice). A
@@ -749,12 +792,19 @@ namespace WorldEngine.Mod.Import
 
         private void StartPlanning(ImportRequest request, CancellationToken token)
         {
+            request.PreviewMappedGroundPaint = ImportExperiments.PreviewMappedGroundPaint ?? request.PreviewMappedGroundPaint;
+            request.PreviewBathymetry = ImportExperiments.PreviewBathymetry ?? request.PreviewBathymetry;
             if (request.Includes(Layer.Roads) || request.Includes(Layer.Rail) || request.Includes(Layer.Paths))
             {
                 request.RoadCatalogue = ReadRoadCatalogue();
                 var catalogue = request.RoadCatalogue;
                 ImportLog.Write("Road catalogue: " + (catalogue == null ? "unavailable" : catalogue.Types.Count + " road types, "
                     + _roadBuilderTypes.Count + " from Road Builder, " + catalogue.Tracks.Count + " track types, game " + catalogue.GameVersion));
+            }
+            if (request.Includes(Layer.Fences))
+            {
+                try { (request.FencePrefab, request.HedgePrefab) = FencePrefabInspector.Describe(World); }
+                catch (Exception ex) { ImportLog.Write("Fence prefabs are unavailable: " + ex.Message); }
             }
             string cacheFolder = _cacheFolder;
             var progress = new LatestProgress(this);
@@ -842,7 +892,8 @@ namespace WorldEngine.Mod.Import
             _request = null;
             _report = null;
             _applies = new List<LayerApply>();
-            _runner.Clear(); // a tree batch queued before a Cancel is dropped
+            _runner.Clear(); // a tree or parking batch queued before a Cancel is dropped
+            ResetParking();
             ForgetGround();
             _waterCheckPlan = null;
             _roadWarnings = null;

@@ -23,7 +23,7 @@ namespace WorldEngine.Core.Ground
         private readonly bool[] _fieldEdges;
         private readonly List<double>[] _rows;
 
-        public VectorTileLandcover(MapCoordinateContext context, int zoom, int resolution)
+        public VectorTileLandcover(MapCoordinateContext context, int zoom, int resolution, bool previewMappedPaint)
         {
             _context = context ?? throw new ArgumentNullException(nameof(context));
             if (resolution < 1) throw new ArgumentOutOfRangeException(nameof(resolution));
@@ -33,12 +33,16 @@ namespace WorldEngine.Core.Ground
             _cell = context.GeometryProfile.Cs2WidthMeters / resolution;
             _cells = new byte[checked(resolution * resolution)];
             _fieldEdges = new bool[_cells.Length];
+            if (previewMappedPaint) MappedPaintSlots = new byte[_cells.Length];
             _rows = new List<double>[resolution];
             for (int i = 0; i < resolution; i++) _rows[i] = new List<double>();
         }
 
         /// <summary>Features that filled at least one cell.</summary>
         public int Features { get; private set; }
+
+        /// <summary>Preview slot of each winning polygon, or zero for the usual paint.</summary>
+        public byte[]? MappedPaintSlots { get; }
 
         /// <summary>The OpenStreetMap ground class of a cell (row 0 north), or null where no feature lies.</summary>
         public GroundClass? At(int row, int column)
@@ -139,7 +143,7 @@ namespace WorldEngine.Core.Ground
                     MarkEdge(ring[k], ring[(k + 1) % path.Count]);
                 }
             }
-            if (Fill(rings, kind.Value)) Features++;
+            if (Fill(rings, kind.Value, GroundPaintTable.MappedPaintSlot(landClass, subclass))) Features++;
         }
 
         /// <summary>True for an edge along or beyond one side of the tile: where the tile cut the polygon.</summary>
@@ -168,7 +172,7 @@ namespace WorldEngine.Core.Ground
         }
 
         /// <summary>Even-odd scanline fill of a feature's rings; true when any cell was filled.</summary>
-        private bool Fill(List<List<Cs2HorizontalCoordinate>> rings, GroundClass kind)
+        private bool Fill(List<List<Cs2HorizontalCoordinate>> rings, GroundClass kind, byte mappedPaintSlot)
         {
             int first = _n, last = -1;
             foreach (List<Cs2HorizontalCoordinate> ring in rings)
@@ -201,7 +205,11 @@ namespace WorldEngine.Core.Ground
                     {
                         int index = r * _n + c;
                         byte old = _cells[index];
-                        if (old == 0 || GroundPaintTable.Rank((GroundClass)(old - 1)) <= rank) _cells[index] = value;
+                        if (old == 0 || GroundPaintTable.Rank((GroundClass)(old - 1)) <= rank)
+                        {
+                            _cells[index] = value;
+                            if (MappedPaintSlots != null) MappedPaintSlots[index] = mappedPaintSlot;
+                        }
                         any = true;
                     }
                 }

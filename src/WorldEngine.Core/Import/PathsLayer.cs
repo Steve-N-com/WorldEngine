@@ -135,87 +135,11 @@ namespace WorldEngine.Core.Import
                 ? "pedestrians are not allowed by default in " + region + ", so they are built as cycle paths"
                 : "pedestrians are allowed " + (footOnCycleway == true ? "by default in " + region : "unless tagged otherwise (no country default known here)") + ", so they are built as paths for walking and cycling"));
 
-            // The planned streets' ways, and the sidewalk and crossing lines beside them: what an unnamed footway must connect at Streets.
             IReadOnlyList<RoadSubmission> streetSubs = roads?.Submissions ?? Array.Empty<RoadSubmission>();
             var streetWayIds = new HashSet<long>(WayIds(streetSubs));
-            var contactsByNode = new Dictionary<long, List<long>>();
-            foreach (TransportWay w in dataset.Ways)
-            {
-                bool street = streetWayIds.Contains(w.OsmWayId);
-                if (!street && !(PathHighways.Contains(w.Semantics.Highway) && Excluded(w, out _) is string why && (why.StartsWith("Sidewalks", StringComparison.Ordinal) || why.StartsWith("Crossings", StringComparison.Ordinal)))) continue;
-                foreach (long n in w.OrderedNodeIds)
-                {
-                    if (!contactsByNode.TryGetValue(n, out List<long>? l)) contactsByNode[n] = l = new List<long>();
-                    if (!l.Contains(w.OsmWayId)) l.Add(w.OsmWayId);
-                }
-            }
-
-            // Selection by class and Detail level.
-            (HashSet<long> mainCycle, HashSet<long> routed) = Routes(dataset);
             var leftOut = new Dictionary<string, (int Count, string Reason)>(StringComparer.Ordinal);
             void LeaveOut(string summary, string reason) => leftOut[summary] = (leftOut.TryGetValue(summary, out var n) ? n.Count + 1 : 1, reason);
-            string NotAt(DetailLevel lowest) => "not included at Detail level " + RoadSelection.DisplayName(request.DetailLevel) + "; included from " + RoadSelection.DisplayName(lowest);
-            var included = new List<(TransportWay Way, PathClass Class)>();
-            // Unnamed footways at Streets: kept when they link streets (greenbelt and park paths), decided below.
-            var unnamed = new List<(TransportWay Way, PathClass Class)>();
-            foreach (TransportWay way in dataset.Ways)
-            {
-                if (!PathHighways.Contains(way.Semantics.Highway)) continue;
-                string? excluded = Excluded(way, out string reason);
-                if (excluded != null) { LeaveOut(excluded, reason); continue; }
-                PathClass cls = Classify(way, footOnCycleway);
-                bool isPrivate = IsPrivate(way);
-                bool named = way.Semantics.Name.Length != 0 || routed.Contains(way.OsmWayId);
-                DetailLevel lowest = isPrivate ? DetailLevel.Everything
-                    : cls == PathClass.Cycle || cls == PathClass.Shared ? (mainCycle.Contains(way.OsmWayId) ? DetailLevel.MainRoads : DetailLevel.Streets)
-                    : cls == PathClass.PedestrianStreet || named ? DetailLevel.Streets : DetailLevel.Everything;
-                if (lowest <= request.DetailLevel) { included.Add((way, cls)); continue; }
-                if (!isPrivate && request.DetailLevel == DetailLevel.Streets && (cls == PathClass.Foot || cls == PathClass.Steps) && Tag(way, "footway") != "access_aisle")
-                {
-                    unnamed.Add((way, cls));
-                    continue;
-                }
-                string summary = isPrivate ? "Private paths"
-                    : cls == PathClass.Cycle || cls == PathClass.Shared ? "Cycle and shared paths off the main cycle routes"
-                    : cls == PathClass.PedestrianStreet ? "Pedestrian streets"
-                    : "Footpaths and steps without a name";
-                LeaveOut(summary, NotAt(lowest));
-            }
-            if (unnamed.Count > 0)
-            {
-                // Groups of paths joined at shared nodes; an unnamed footway is kept when its group
-                // touches two or more different streets (or their sidewalk and crossing lines).
-                var parent = new Dictionary<long, long>();
-                long Find(long x) { while (parent.TryGetValue(x, out long p) && p != x) { long gp = parent.TryGetValue(p, out long g) ? g : p; parent[x] = gp; x = gp; } return x; }
-                var all = included.Concat(unnamed).ToArray();
-                var firstWayAt = new Dictionary<long, long>();
-                foreach (var (way, _) in all)
-                {
-                    if (!parent.ContainsKey(way.OsmWayId)) parent[way.OsmWayId] = way.OsmWayId;
-                    foreach (long n in way.OrderedNodeIds)
-                    {
-                        if (!firstWayAt.TryGetValue(n, out long other)) { firstWayAt[n] = way.OsmWayId; continue; }
-                        long a = Find(way.OsmWayId), b = Find(other);
-                        if (a != b) parent[a] = b;
-                    }
-                }
-                var touched = new Dictionary<long, HashSet<long>>();
-                foreach (var (way, _) in all)
-                {
-                    long root = Find(way.OsmWayId);
-                    if (!touched.TryGetValue(root, out HashSet<long>? set)) touched[root] = set = new HashSet<long>();
-                    foreach (long n in way.OrderedNodeIds)
-                        if (contactsByNode.TryGetValue(n, out List<long>? ways)) foreach (long c in ways) set.Add(c);
-                }
-                foreach (var (way, cls) in unnamed)
-                {
-                    if (touched[Find(way.OsmWayId)].Count >= 2) included.Add((way, cls));
-                    else LeaveOut("Footpaths and steps without a name that link no streets", NotAt(DetailLevel.Everything));
-                }
-            }
-
-            // Path ways in tunnels or below ground are lowered (below), path bridges over a road, track or water raised.
-            List<(TransportWay Way, PathClass Class)> levelled = included;
+            List<(TransportWay Way, PathClass Class)> levelled = SelectMappedPaths(dataset, request.DetailLevel, streetWayIds, footOnCycleway, LeaveOut);
 
             // One graph with the roads' own ways and the ground-level tracks' ways, so paths are split
             // where they meet a road or cross a track at grade (they share the node, as a road does at a
@@ -672,7 +596,10 @@ namespace WorldEngine.Core.Import
             PathAttachment[] live = attachments.Where(a => used.Contains(a.Endpoint)).ToArray();
             step.Dispose();
             progress?.Report("Paths: " + network.Submissions.Count.ToString(CultureInfo.InvariantCulture) + " path pieces planned, " + live.Length.ToString(CultureInfo.InvariantCulture) + " joins on roads");
-            return new PathsPlan(network, live);
+            return new PathsPlan(network, live)
+            {
+                SourceTruth = (graph, context, graph.Edges.Where(e => pathWays.ContainsKey(e.SourceWayId)).ToArray())
+            };
         }
 
         /// <summary>The prefab widths of a plan's path pieces, for tree corridors.</summary>
@@ -740,8 +667,10 @@ namespace WorldEngine.Core.Import
                     else surfaced[way.OsmWayId] = UndergroundNote(way);
                     continue;
                 }
-                if (!way.Semantics.IsBridge) continue;
+                bool covered = Tunnels.IsCoveredAbove(way);
+                if (!way.Semantics.IsBridge && !covered) continue;
                 if (byWay[way.OsmWayId].Any(e => Crosses(e, groundOnly: false))) result[way.OsmWayId] = Math.Max(1, layer);
+                else if (covered) surfaced[way.OsmWayId] = "mapped as a tunnel on a positive layer (a covered way in a building above the ground) but passes over no planned road, track or water: built on the ground surface";
             }
             return result;
 
@@ -974,7 +903,7 @@ namespace WorldEngine.Core.Import
         }
 
         private static bool IsUnderground(TransportWay way) =>
-            (way.Semantics.IsTunnel && !string.Equals(way.Semantics.Tunnel, "building_passage", StringComparison.OrdinalIgnoreCase))
+            (way.Semantics.IsTunnel && !Tunnels.IsCoveredAbove(way) && !string.Equals(way.Semantics.Tunnel, "building_passage", StringComparison.OrdinalIgnoreCase))
             || (!way.Semantics.IsBridge && way.Semantics.Layer.HasValue && way.Semantics.Layer.Value < 0)
             || string.Equals(Tag(way, "location"), "underground", StringComparison.OrdinalIgnoreCase);
 
@@ -1321,6 +1250,100 @@ namespace WorldEngine.Core.Import
             RoadPoint ab = Mid(c.A, c.B), bc = Mid(c.B, c.C), cd = Mid(c.C, c.D);
             RoadPoint abc = Mid(ab, bc), bcd = Mid(bc, cd), m = Mid(abc, bcd);
             return new List<(string, string, RoadPoint, RoadPoint, RoadPoint, RoadPoint)> { (c.S, middleId, c.A, ab, abc, m), (middleId, c.E, m, bcd, cd, c.D) };
+        }
+
+        internal static (CanonicalTransportGraph Graph, TransportGraphEdge[] Edges) CompileMappedPaths(
+            TransportDataset dataset, IReadOnlyList<TransportWay> roads, ImportRequest request, MapCoordinateContext context)
+        {
+            var roadIds = new HashSet<long>(roads.Select(w => w.OsmWayId));
+            (bool? footOnCycleway, _) = PathAccessDefaults.At(request.Centre.LatitudeDegrees, request.Centre.LongitudeDegrees);
+            TransportWay[] paths = SelectMappedPaths(dataset, request.DetailLevel, roadIds, footOnCycleway, (_, _) => { })
+                .Select(p => p.Way).Where(w => !roadIds.Contains(w.OsmWayId)).ToArray();
+            var pathIds = new HashSet<long>(paths.Select(w => w.OsmWayId));
+            CanonicalTransportGraph graph = new TransportTopologyCompiler().Compile(
+                AtGroundLevel(dataset, paths.Concat(roads).ToArray(), out _), context);
+            return (graph, graph.Edges.Where(e => pathIds.Contains(e.SourceWayId)).ToArray());
+        }
+
+        // The street and sidewalk network determines which unnamed footways and steps link streets.
+        private static List<(TransportWay Way, PathClass Class)> SelectMappedPaths(TransportDataset dataset, DetailLevel detailLevel,
+            HashSet<long> streetWayIds, bool? footOnCycleway, Action<string, string> LeaveOut)
+        {
+            var contactsByNode = new Dictionary<long, List<long>>();
+            foreach (TransportWay w in dataset.Ways)
+            {
+                bool street = streetWayIds.Contains(w.OsmWayId);
+                if (!street && !(PathHighways.Contains(w.Semantics.Highway) && Excluded(w, out _) is string why && (why.StartsWith("Sidewalks", StringComparison.Ordinal) || why.StartsWith("Crossings", StringComparison.Ordinal)))) continue;
+                foreach (long n in w.OrderedNodeIds)
+                {
+                    if (!contactsByNode.TryGetValue(n, out List<long>? l)) contactsByNode[n] = l = new List<long>();
+                    if (!l.Contains(w.OsmWayId)) l.Add(w.OsmWayId);
+                }
+            }
+
+            // Selection by class and Detail level.
+            (HashSet<long> mainCycle, HashSet<long> routed) = Routes(dataset);
+            string NotAt(DetailLevel lowest) => "not included at Detail level " + RoadSelection.DisplayName(detailLevel) + "; included from " + RoadSelection.DisplayName(lowest);
+            var included = new List<(TransportWay Way, PathClass Class)>();
+            // Unnamed footways at Streets: kept when they link streets (greenbelt and park paths), decided below.
+            var unnamed = new List<(TransportWay Way, PathClass Class)>();
+            foreach (TransportWay way in dataset.Ways)
+            {
+                if (!PathHighways.Contains(way.Semantics.Highway)) continue;
+                string? excluded = Excluded(way, out string reason);
+                if (excluded != null) { LeaveOut(excluded, reason); continue; }
+                PathClass cls = Classify(way, footOnCycleway);
+                bool isPrivate = IsPrivate(way);
+                bool named = way.Semantics.Name.Length != 0 || routed.Contains(way.OsmWayId);
+                DetailLevel lowest = isPrivate ? DetailLevel.Everything
+                    : cls == PathClass.Cycle || cls == PathClass.Shared ? (mainCycle.Contains(way.OsmWayId) ? DetailLevel.MainRoads : DetailLevel.Streets)
+                    : cls == PathClass.PedestrianStreet || named ? DetailLevel.Streets : DetailLevel.Everything;
+                if (lowest <= detailLevel) { included.Add((way, cls)); continue; }
+                if (!isPrivate && detailLevel == DetailLevel.Streets && (cls == PathClass.Foot || cls == PathClass.Steps) && Tag(way, "footway") != "access_aisle")
+                {
+                    unnamed.Add((way, cls));
+                    continue;
+                }
+                string summary = isPrivate ? "Private paths"
+                    : cls == PathClass.Cycle || cls == PathClass.Shared ? "Cycle and shared paths off the main cycle routes"
+                    : cls == PathClass.PedestrianStreet ? "Pedestrian streets"
+                    : "Footpaths and steps without a name";
+                LeaveOut(summary, NotAt(lowest));
+            }
+            if (unnamed.Count > 0)
+            {
+                // Groups of paths joined at shared nodes; an unnamed footway is kept when its group
+                // touches two or more different streets (or their sidewalk and crossing lines).
+                var parent = new Dictionary<long, long>();
+                long Find(long x) { while (parent.TryGetValue(x, out long p) && p != x) { long gp = parent.TryGetValue(p, out long g) ? g : p; parent[x] = gp; x = gp; } return x; }
+                var all = included.Concat(unnamed).ToArray();
+                var firstWayAt = new Dictionary<long, long>();
+                foreach (var (way, _) in all)
+                {
+                    if (!parent.ContainsKey(way.OsmWayId)) parent[way.OsmWayId] = way.OsmWayId;
+                    foreach (long n in way.OrderedNodeIds)
+                    {
+                        if (!firstWayAt.TryGetValue(n, out long other)) { firstWayAt[n] = way.OsmWayId; continue; }
+                        long a = Find(way.OsmWayId), b = Find(other);
+                        if (a != b) parent[a] = b;
+                    }
+                }
+                var touched = new Dictionary<long, HashSet<long>>();
+                foreach (var (way, _) in all)
+                {
+                    long root = Find(way.OsmWayId);
+                    if (!touched.TryGetValue(root, out HashSet<long>? set)) touched[root] = set = new HashSet<long>();
+                    foreach (long n in way.OrderedNodeIds)
+                        if (contactsByNode.TryGetValue(n, out List<long>? ways)) foreach (long c in ways) set.Add(c);
+                }
+                foreach (var (way, cls) in unnamed)
+                {
+                    if (touched[Find(way.OsmWayId)].Count >= 2) included.Add((way, cls));
+                    else LeaveOut("Footpaths and steps without a name that link no streets", NotAt(DetailLevel.Everything));
+                }
+            }
+
+            return included;
         }
 
         // The path ways and the roads' ways with their nodes, without node tags and grade tags: junctions come from shared nodes only.

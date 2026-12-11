@@ -28,7 +28,7 @@ namespace WorldEngine.Core.Import
         /// <param name="edges">Planned roads, paths and railways: field boundaries.</param>
         public static async Task<GroundPlan?> PlanAsync(ImportRequest request, MapCoordinateContext context, ISourceData source,
             IProgress<string>? progress, List<ReportEntry> report, CancellationToken token, WaterPlan? water, List<string> notes,
-            TerrainPlan? terrain = null, IEnumerable<RoadSubmission>? edges = null)
+            TerrainPlan? terrain = null, IEnumerable<RoadSubmission>? edges = null, ClimatePlan? climate = null)
         {
             WorldCover? cover = null;
             string coverFailure = string.Empty;
@@ -47,7 +47,7 @@ namespace WorldEngine.Core.Import
             {
                 WaterLayer.VectorTileSet tiles = await WaterLayer.DownloadTiles(context, source, progress, "Ground", "land use", token).ConfigureAwait(false);
                 progress?.Report("Ground: reading land use");
-                landuse = new VectorTileLandcover(context, tiles.Zoom, Resolution);
+                landuse = new VectorTileLandcover(context, tiles.Zoom, Resolution, request.PreviewMappedGroundPaint && terrain != null);
                 for (int k = 0; k < tiles.Count; k++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -72,7 +72,9 @@ namespace WorldEngine.Core.Import
             TreeClimate zone = request.ForceClimateZone is int forced
                 ? TreeClimate.For(forced, TreeClimate.RegionOf(context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees))
                 : TreeClimate.ForMap(context);
-            bool dry = zone.Group == ClimateGroup.Arid || zone.Group == ClimateGroup.Mediterranean;
+            if (climate != null && !(request.ForceClimateZone is int))
+                zone = zone.WithRain(climate.Months.Select(m => m.TemperatureCelsius).ToList(), climate.Months.Select(m => m.PrecipitationMillimetres).ToList(), context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees);
+            bool dry = zone.Group == ClimateGroup.Arid || zone.Group == ClimateGroup.ColdSteppe || zone.Group == ClimateGroup.Mediterranean;
             // The game's terrain textures for the place's climate (its biomes, from game 1.7.0).
             TerrainSet set = TerrainSets.For(zone);
             {
@@ -161,11 +163,7 @@ namespace WorldEngine.Core.Import
                     for (int c = 0; c < n; c++)
                     {
                         double x = -size / 2 + (c + 0.5) * cell;
-                        double dx = (terrain.HeightAt(x + cell, z) - terrain.HeightAt(x - cell, z)) / (2 * cell);
-                        double dz = (terrain.HeightAt(x, z + cell) - terrain.HeightAt(x, z - cell)) / (2 * cell);
-                        double slope = Math.Atan(Math.Sqrt(dx * dx + dz * dz)) * 180 / Math.PI;
-                        double t = (slope - GroundPaintTable.SteepFadeStartDegrees) / (GroundPaintTable.SteepBareDegrees - GroundPaintTable.SteepFadeStartDegrees);
-                        float keep = (float)(t <= 0 ? 1 : t >= 1 ? 0 : 1 - t * t * (3 - 2 * t));
+                        float keep = SlopeFade(terrain, cell, x, z);
                         fade[r * n + c] = keep;
                         if (keep == 0 && GroundPaintTable.For((GroundClass)classes[r * n + c], set) != null) localSteep++;
                     }
@@ -177,6 +175,9 @@ namespace WorldEngine.Core.Import
             int texels = GroundPlan.SplatmapTexels;
             byte[] packed = SplatmapPainter.Paint(classes, n, fields, fade, texels, size, water == null ? (Func<double, double, bool>?)null : water.IsWaterAt,
                 GroundPaintTable.FieldStripMetres * scale, seed, token, set);
+            (int mappedGravel, int mappedSand) = landuse?.MappedPaintSlots is byte[] mappedSlots && terrain != null
+                ? PaintMappedGround(packed, mappedSlots, wetCells, texels, size, terrain, water, set, token)
+                : (0, 0);
             var plan = new GroundPlan(n, size, classes, fields.Ids, fields.Count, texels, packed, steep) { TerrainSet = set };
             report.Add(new ReportEntry(Outcome.Approximated, "Ground: terrain textures", "the game's " + TerrainSets.Name(set) + " set (" + TerrainSets.PrefabName(set)
                 + "), chosen from the place's climate (" + zone.Group + "); its paint slots show " + string.Join(", ", Enumerable.Range(1, GroundPlan.Slots).Select(s => TerrainSets.Look(set, s)))));
@@ -185,6 +186,8 @@ namespace WorldEngine.Core.Import
             foreach (GroundClass kind in (GroundClass[])Enum.GetValues(typeof(GroundClass)))
             {
                 int count = plan.CellCount(kind);
+                if (kind == GroundClass.Bare) count -= mappedGravel;
+                if (kind == GroundClass.Wetland) count -= mappedSand;
                 if (kind == GroundClass.None || count == 0) continue;
                 GroundPaint? paint = GroundPaintTable.For(kind, set);
                 string area = Km2(count * cellKm2);
@@ -195,10 +198,16 @@ namespace WorldEngine.Core.Import
                     report.Add(new ReportEntry(Outcome.Built, "Ground: " + Name(kind), area + " painted with slot " + paint.Slot + " ("
                         + TerrainSets.Look(set, paint.Slot) + " on the " + TerrainSets.Name(set) + " set) at " + (paint.Weight * 100 / 255) + "%", count));
             }
+            if (mappedGravel > 0)
+                report.Add(new ReportEntry(Outcome.Approximated, "Ground: mapped bare rock and scree",
+                    Km2(mappedGravel * cellKm2) + " of source cells painted with alpine gravel (slot 3), fading out on steep slopes", mappedGravel));
+            if (mappedSand > 0)
+                report.Add(new ReportEntry(Outcome.Approximated, "Ground: mapped tidal flats and mud",
+                    Km2(mappedSand * cellKm2) + " of source cells painted with sand (slot 4) on exposed ground", mappedSand));
             if (steep > 0)
                 report.Add(new ReportEntry(Outcome.Skipped, "Ground: steep slopes", Km2(steep * cellKm2) + " of the ground above steeper than "
-                    + GroundPaintTable.SteepBareDegrees.ToString("0", CultureInfo.InvariantCulture) + " degrees holds no paint (faded from "
-                    + GroundPaintTable.SteepFadeStartDegrees.ToString("0", CultureInfo.InvariantCulture) + " degrees), so the game's own rock shows", steep));
+                    + GroundPaintTable.SteepBare.ToString("0", CultureInfo.InvariantCulture) + " degrees holds no paint (faded from "
+                    + GroundPaintTable.SteepFadeStart.ToString("0", CultureInfo.InvariantCulture) + " degrees), so the game's own rock shows", steep));
             if (scattered > 0)
                 report.Add(new ReportEntry(Outcome.Skipped, "Ground: scattered trees", Km2(scattered * cellKm2) + " of tree cover that is no wood is left to the game's own grass (no forest floor): lone trees and single rows (under "
                     + (GroundPaintTable.ForestDensityLow * 100).ToString("0", CultureInfo.InvariantCulture) + "% tree cover within "
@@ -211,7 +220,8 @@ namespace WorldEngine.Core.Import
             double texelKm2 = plan.TexelMetres * plan.TexelMetres / 1e6;
             var slots = new List<string>();
             for (int slot = 1; slot <= GroundPlan.Slots; slot++)
-                slots.Add("slot " + slot + " (" + GroundPaintTable.DefaultLook(slot) + ") " + Km2(plan.PaintedTexelsOf(slot) * texelKm2));
+                slots.Add("slot " + slot + " (" + (request.PreviewMappedGroundPaint ? TerrainSets.Look(set, slot) : GroundPaintTable.DefaultLook(slot))
+                    + ") " + Km2(plan.PaintedTexelsOf(slot) * texelKm2));
             notes.Add("Splatmap: " + texels + " x " + texels + " texels of " + plan.TexelMetres.ToString("0.0#", CultureInfo.InvariantCulture)
                 + " m, written as planned per texel with soft edges; painted " + string.Join(", ", slots) + ".");
             notes.Add("Sources: " + (landuse != null ? "OpenStreetMap land use (" + landuse.Features.ToString("N0", CultureInfo.InvariantCulture) + " features)" : "no OpenStreetMap land use")
@@ -222,14 +232,68 @@ namespace WorldEngine.Core.Import
                 + " of cropland with no boundaries to cut it is one calm look. "
                 + (terrain == null ? "No terrain plan: steep slopes are not known and may be painted. " : "")
                 + "The paint replaces any paint on the map and is saved with it.");
+            if (request.PreviewMappedGroundPaint)
+                notes.Add(terrain == null
+                    ? "Ground paint preview skipped: the terrain plan is needed to protect steep slopes."
+                    : "Ground paint preview: mapped bare rock and scree use gravel on the alpine set and exposed tidal flats and mud use sand. "
+                        + "Cells in water or too steep for paint keep their usual look.");
             double[] shares = GroundPaintTable.FieldSharesFor(dry);
             notes.Add("Approximated: the four paint slots show only dry grass, forest floor, light dirt and sand (on the default map); they cannot show rock, gravel, snow, "
-                + "paving or real crop colours, so bare rock and steep slopes are left to the game's own rock and green crops to its grass. Each field's look is not observed: "
+                + "paving or real crop colours, so "
+                + (mappedGravel > 0 ? "steep slopes and the remaining bare ground are left to the game" : "bare rock and steep slopes are left to the game's own rock")
+                + " and green crops to its grass. Each field's look is not observed: "
                 + "it is picked by a stable hash in this climate's shares (" + Percent(shares[0]) + " ploughed, " + Percent(shares[1]) + " stubble, " + Percent(shares[2]) + " green"
                 + (dry ? ", dry summers" : ", wet summers") + "), with its own strength. Edges are blended over about "
                 + (2 * GroundPaintTable.SoftEdgeCells * cell).ToString("0", CultureInfo.InvariantCulture) + " m with a gentle wobble (sand and the water's edge stay sharp), forest floor needs tree cover all around (single trees paint nothing), "
                 + "and large areas vary gently in strength: drawn, not mapped.");
             return plan;
+        }
+
+        private static float SlopeFade(TerrainPlan terrain, double cell, double x, double z)
+        {
+            double dx = (terrain.HeightAt(x + cell, z) - terrain.HeightAt(x - cell, z)) / (2 * cell);
+            double dz = (terrain.HeightAt(x, z + cell) - terrain.HeightAt(x, z - cell)) / (2 * cell);
+            double slope = Math.Atan(Math.Sqrt(dx * dx + dz * dz)) * 180 / Math.PI;
+            double t = (slope - GroundPaintTable.SteepFadeStart) / (GroundPaintTable.SteepBare - GroundPaintTable.SteepFadeStart);
+            return (float)(t <= 0 ? 1 : t >= 1 ? 0 : 1 - t * t * (3 - 2 * t));
+        }
+
+        /// <summary>Apply the preview only inside mapped cells, so the existing paint outside their outlines stays exact.</summary>
+        private static (int Gravel, int Sand) PaintMappedGround(byte[] packed, byte[] slots, bool[] wetCells, int texels, double size,
+            TerrainPlan terrain, WaterPlan? water, TerrainSet set, CancellationToken token)
+        {
+            int subdivisions = texels / Resolution;
+            double cell = size / Resolution, texel = size / texels, half = size / 2;
+            int gravel = 0, sand = 0;
+            Parallel.For(0, Resolution, new ParallelOptions { CancellationToken = token }, row =>
+            {
+                int localGravel = 0, localSand = 0;
+                for (int col = 0; col < Resolution; col++)
+                {
+                    int cellIndex = row * Resolution + col, slot = slots[cellIndex];
+                    if (slot == 0 || wetCells[cellIndex] || (slot == GroundPaintTable.DirtSlot && set != TerrainSet.Alpine)) continue;
+                    bool painted = false;
+                    for (int dy = 0; dy < subdivisions; dy++)
+                        for (int dx = 0; dx < subdivisions; dx++)
+                        {
+                            int ty = texels - 1 - (row * subdivisions + dy), tx = col * subdivisions + dx;
+                            double x = -half + (tx + 0.5) * texel, z = -half + (ty + 0.5) * texel;
+                            int weight = (int)Math.Round(15 * SlopeFade(terrain, cell, x, z));
+                            if (weight == 0 || (water != null && water.IsWaterAt(x, z))) continue;
+                            int index = (ty * texels + tx) * 2;
+                            packed[index] = 0;
+                            // Slots 3 and 4 share the second byte, with slot 4 in the high nibble.
+                            packed[index + 1] = (byte)(slot == GroundPaintTable.DirtSlot ? weight : weight << 4);
+                            painted = true;
+                        }
+                    if (!painted) continue;
+                    if (slot == GroundPaintTable.DirtSlot) localGravel++;
+                    else localSand++;
+                }
+                Interlocked.Add(ref gravel, localGravel);
+                Interlocked.Add(ref sand, localSand);
+            });
+            return (gravel, sand);
         }
 
         /// <summary>

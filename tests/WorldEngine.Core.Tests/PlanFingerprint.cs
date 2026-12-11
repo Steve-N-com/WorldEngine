@@ -156,6 +156,20 @@ namespace WorldEngine.Core.Tests
                         Token(p.Name);
                         Write(p.GetValue(value), depth + 1);
                     }
+                    if (value is TreesPlan trees)
+                    {
+                        Token("Tree placements");
+                        for (int i = 0; i < trees.Count; i++)
+                        {
+                            Write(trees.X(i), depth + 1);
+                            Write(trees.Z(i), depth + 1);
+                            Write(trees.Seed(i), depth + 1);
+                            Write(trees.Origin(i), depth + 1);
+                            Write(trees.Class(i), depth + 1);
+                            Write(trees.MappedGenus(i), depth + 1);
+                            Write(trees.MappedSourceId(i), depth + 1);
+                        }
+                    }
                     Token("}");
                 }
                 finally { if (!type.IsValueType) _path.Remove(value); }

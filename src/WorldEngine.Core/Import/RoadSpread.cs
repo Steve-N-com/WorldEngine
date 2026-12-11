@@ -81,6 +81,20 @@ namespace WorldEngine.Core.Import
             return result;
         }
 
+        internal static bool IsWet(RoadSubmission p, double width, WaterPlan? water)
+        {
+            if (water == null || p.Level != 0) return false;
+            double reach = width / 2d + 3d;
+            for (int k = 0; k <= 8; k++)
+            {
+                RoadPoint at = RoadsFinish.PointAt(p, k / 8d), a = RoadsFinish.PointAt(p, Math.Max(0d, k / 8d - 0.02d)), b = RoadsFinish.PointAt(p, Math.Min(1d, k / 8d + 0.02d));
+                double dx = b.X - a.X, dz = b.Z - a.Z, l = Math.Sqrt(dx * dx + dz * dz);
+                double nx = l > 0 ? -dz / l * reach : 0, nz = l > 0 ? dx / l * reach : 0;
+                if (water.IsWaterAt(at.X, at.Z) || water.IsWaterAt(at.X + nx, at.Z + nz) || water.IsWaterAt(at.X - nx, at.Z - nz)) return true;
+            }
+            return false;
+        }
+
         // The shortest the game takes for this piece (as the clean-up has it): half the width or the type's minimum edge,
         // at least 8 m, plus 0.16 m; doubled when an end meets another road.
         private static double Minimum(RoadSubmission s, IReadOnlyDictionary<string, RoadType> types, bool connected)
@@ -254,20 +268,7 @@ namespace WorldEngine.Core.Import
                 bool[] longEnough = pieces.Select((p, i) => RoadsFinish.LengthOf(p) >= least[i]).ToArray();
                 double[] bend = pieces.Select(p => Math.Min(Radius(p), HalfWidth(p, roadTypes))).ToArray();
                 // Nor into planned water: in Amsterdam streets moved aside off each other went into the canal beside them.
-                bool Wet(int i)
-                {
-                    RoadSubmission p = pieces[i];
-                    if (water == null || p.Level != 0) return false;
-                    double reach = width[i] / 2d + 3d;
-                    for (int k = 0; k <= 8; k++)
-                    {
-                        RoadPoint at = RoadsFinish.PointAt(p, k / 8d), a = RoadsFinish.PointAt(p, Math.Max(0d, k / 8d - 0.02d)), b = RoadsFinish.PointAt(p, Math.Min(1d, k / 8d + 0.02d));
-                        double dx = b.X - a.X, dz = b.Z - a.Z, l = Math.Sqrt(dx * dx + dz * dz);
-                        double nx = l > 0 ? -dz / l * reach : 0, nz = l > 0 ? dx / l * reach : 0;
-                        if (water.IsWaterAt(at.X, at.Z) || water.IsWaterAt(at.X + nx, at.Z + nz) || water.IsWaterAt(at.X - nx, at.Z - nz)) return true;
-                    }
-                    return false;
-                }
+                bool Wet(int i) => IsWet(pieces[i], width[i], water);
                 // Nor off the bed the ground was graded into for it: on a slope, a road moved 8 m aside stands on ground
                 // up to metres higher or lower (Monaco gained 13 reversals of grade). An end keeps within 0.75 m of its height.
                 bool OffItsBed(int i)

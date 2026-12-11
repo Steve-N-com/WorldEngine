@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using WorldEngine.Core.Import;
 using WorldEngine.Core.Trees;
 
@@ -23,6 +24,31 @@ namespace WorldEngine.Core.Tests
             try { Check(TreeClimate.For(1, TreeRegion.Other).ConiferOdds < before / 5 && TreeClimate.For(27, TreeRegion.Europe).ConiferOdds == 2.5, "tuned: tropical hills keep to broadleaf and palm, other zones are as before"); checks++; }
             finally { TreeClimate.Tuned = false; }
             Check(TreeClimate.For(1, TreeRegion.Other).ConiferOdds == before, "untuned: as before"); checks++;
+            Check(WorldEngine.Core.Import.MapTheme.For(38.54, -121.74) == "NA" && WorldEngine.Core.Import.MapTheme.For(22.2, -159.5) == "NA" && WorldEngine.Core.Import.MapTheme.For(-23.5, -46.6) == "NA", "the Americas and Hawaii take the North American theme"); checks++;
+            Check(WorldEngine.Core.Import.MapTheme.For(46.55, 7.89) == "EU" && WorldEngine.Core.Import.MapTheme.For(-32.9, 151.7) == "EU" && WorldEngine.Core.Import.MapTheme.For(35.7, 139.7) == "EU", "everywhere else takes the European theme"); checks++;
+            var (wx, wz) = WorldEngine.Core.Import.ClimatePlan.WindTowards(90);
+            Check(Math.Abs(wx + 1) < 1e-9 && Math.Abs(wz) < 1e-9, "wind from the east blows to the west"); checks++;
+            (wx, wz) = WorldEngine.Core.Import.ClimatePlan.WindTowards(0);
+            Check(Math.Abs(wx) < 1e-9 && Math.Abs(wz + 1) < 1e-9, "wind from the north blows to the south"); checks++;
+            using (var json = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"properties\":{\"parameter\":{\"WD10M\":{\"JAN\":63.0,\"ANN\":66.4}}},\"parameters\":{\"WD10M\":{\"units\":\"Degrees\"}}}")))
+            { Check(WorldEngine.Core.Import.ClimateLayer.ReadWind(json) == 66.4, "wind: the yearly direction is read"); checks++; }
+            using (var json = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"properties\":{\"parameter\":{\"WD10M\":{\"ANN\":-999.0}}}}")))
+            { Check(WorldEngine.Core.Import.ClimateLayer.ReadWind(json) == null, "wind: the source's fill value is no direction"); checks++; }
+            Check(WorldEngine.Core.Import.WaterLook.For("Af") == WorldEngine.Core.Import.WaterLook.Tropical && WorldEngine.Core.Import.WaterLook.For("ET") == WorldEngine.Core.Import.WaterLook.Cold
+                && WorldEngine.Core.Import.WaterLook.For("Csa") == null && WorldEngine.Core.Import.WaterLook.For("Dfb") == null && WorldEngine.Core.Import.WaterLook.For("") == null,
+                "water look: turquoise in the tropics, fjord water in polar and alpine climates, the map's own elsewhere"); checks++;
+            Check(WorldEngine.Core.Import.WaterLook.ColourFor(WorldEngine.Core.Import.WaterLook.Tropical) is (float wr, float wg, float wb) && Math.Abs(wr - 0.2588f) < 1e-3 && Math.Abs(wg - 0.6784f) < 1e-3 && Math.Abs(wb - 0.7176f) < 1e-3
+                && WorldEngine.Core.Import.WaterLook.ColourFor(WorldEngine.Core.Import.WaterLook.Cold) == null, "water look: the tropical copy carries the owner's colour, the cold look is stock"); checks++;
+            Check(new[] { "blue", "river", "glacial" }.All(n => WorldEngine.Core.Import.WaterLook.TrialValues(n) is WorldEngine.Core.Import.WaterLookValues v && v.BasePrefab.EndsWith("WaterRenderSettings") && v.AbsorptionDistance > 0f)
+                && WorldEngine.Core.Import.WaterLook.TrialValues(null) == null && WorldEngine.Core.Import.WaterLook.TrialValues("off") == null, "water look: the three looks on trial have values and nothing else is a trial");
+            Check(WorldEngine.Core.Import.WaterLook.Choose("Af", true, 0, 0) == "tropical" && WorldEngine.Core.Import.WaterLook.Choose("Csa", true, 0.1, 0) == "blue"
+                && WorldEngine.Core.Import.WaterLook.Choose("Csb", true, 0, 0) == null && WorldEngine.Core.Import.WaterLook.Choose("Cfa", true, 0.05, 0) == null,
+                "water look: turquoise on tropical coasts, deep blue on hot-summer Mediterranean coasts, the map's own on other coasts");
+            Check(WorldEngine.Core.Import.WaterLook.Choose("ET", false, 0.001, 0) == "glacial" && WorldEngine.Core.Import.WaterLook.Choose("ET", true, 0, 0) == "fjord",
+                "water look: glacial inland and fjord by the sea in polar and alpine climates");
+            Check(WorldEngine.Core.Import.WaterLook.Choose("Cfa", false, 0.07, 0.01) == "river" && WorldEngine.Core.Import.WaterLook.Choose("Csa", false, 0.002, 0) == null
+                && WorldEngine.Core.Import.WaterLook.Choose("Dfb", false, 0.03, 0.2) == null && WorldEngine.Core.Import.WaterLook.Choose("", true, 0, 0) == null,
+                "water look: murky only where large rivers are the main water and there is no sea");
             Check(WorldEngine.Core.Ground.GroundPaintTable.For(WorldEngine.Core.Ground.GroundClass.Town, WorldEngine.Core.Ground.TerrainSet.Arid) == null, "built-up land is not painted unless the trial sets a paint"); checks++;
             WorldEngine.Core.Ground.GroundPaintTable.AridTown = new WorldEngine.Core.Ground.GroundPaint(3, 150);
             try { Check(WorldEngine.Core.Ground.GroundPaintTable.For(WorldEngine.Core.Ground.GroundClass.Town, WorldEngine.Core.Ground.TerrainSet.Arid)!.Slot == 3
@@ -82,6 +108,67 @@ namespace WorldEngine.Core.Tests
             Check(Ground.GroundPaintTable.For(Ground.GroundClass.FarmlandPloughed, Ground.TerrainSet.Alpine) == null && Ground.GroundPaintTable.For(Ground.GroundClass.FarmlandPloughed, Ground.TerrainSet.Temperate) != null,
                 "ploughed fields are not painted with the alpine set's gravel"); checks++;
             Check(Ground.GroundPaintTable.For(Ground.GroundClass.Sand, Ground.TerrainSet.Tropical)!.Slot == Ground.GroundPaintTable.SandSlot, "sand is slot 4 in every set"); checks++;
+            // 2026-12-05: cool highlands of dry country (the owner: Tusayan, Arizona and a canyon on the Wasatch Plateau came out as
+            // linden, hickory and spruce forest). Their own rain makes them the cold dry interior: pine leads, the arid ground set.
+            {
+                double[] Even(double v) => System.Linq.Enumerable.Repeat(v, 12).ToArray();
+                TreeClimate tusayan = TreeClimate.For(17, TreeRegion.NorthAmerica).WithRain(Even(11.57), Even(324d / 12), 35.97);
+                TreeClimate wasatch = TreeClimate.For(26, TreeRegion.NorthAmerica).WithRain(Even(6.65), Even(349d / 12), 39.13);
+                TreeClimate minneapolis = TreeClimate.For(25, TreeRegion.NorthAmerica).WithRain(Even(8), new double[] { 20, 20, 45, 65, 95, 110, 105, 110, 80, 60, 40, 30 }, 44.98);
+                TreeClimate yosemite = TreeClimate.For(18, TreeRegion.NorthAmerica).WithRain(Even(10), new double[] { 160, 150, 130, 70, 35, 10, 5, 3, 15, 50, 110, 170 }, 37.74);
+                TreeClimate davisRain = TreeClimate.For(8, TreeRegion.NorthAmerica).WithRain(Even(16.5), Even(40), 38.54);
+                Check(tusayan.Group == ClimateGroup.ColdSteppe && wasatch.Group == ClimateGroup.ColdSteppe, "Tusayan and the Wasatch Plateau are the cold dry interior: " + tusayan.Describe() + " / " + wasatch.Describe()); checks++;
+                Check(Ground.TerrainSets.For(tusayan, 35.97, -112.13, 2000, 700) == Ground.TerrainSet.Arid && Ground.TerrainSets.For(wasatch, 39.13, -111.26, 2400, 995) == Ground.TerrainSet.Arid, "both get the arid ground, not the alpine or temperate one"); checks++;
+                Check(minneapolis.Group == ClimateGroup.TemperateContinental && yosemite.Group == ClimateGroup.TemperateContinental && davisRain.Group == ClimateGroup.Mediterranean,
+                    "Minneapolis, Yosemite and Davis keep their climate: " + minneapolis.Describe() + " / " + yosemite.Describe()); checks++;
+                Check(Ground.TerrainSets.For(yosemite, 1900, 1000) == Ground.TerrainSet.Alpine, "Yosemite keeps the alpine ground"); checks++;
+                TreeSpeciesInfo Of(TreeGenus g) => System.Linq.Enumerable.First(TreeSpeciesInfo.BaseGame, x => x.Genus == g && x.Region == TreeRegion.Other);
+                Check(tusayan.Weight(Of(TreeGenus.Pine)) > 3 * tusayan.Weight(Of(TreeGenus.Oak)) && tusayan.Weight(Of(TreeGenus.Pine)) > 10 * tusayan.Weight(Of(TreeGenus.Spruce)) && tusayan.TreeCoverKeep <= 0.5, "pine leads there, with next to no spruce, and half the tree cover"); checks++;
+                // The sweep of 2026-12-05 (42 places): mild-winter steppe is dry Mediterranean, a Mediterranean place clearly under the dry
+                // limit takes a dry share (the owner's choice), cacti grow only in the Americas, eucalyptus leads Australia.
+                double[] Curve(double low, double high) => System.Linq.Enumerable.Range(0, 12).Select(m => low + (high - low) * (1 - Math.Cos((m - 0.5) * Math.PI / 6)) / 2).ToArray();
+                double[] WinterRain(double total) => new[] { 0.19, 0.17, 0.14, 0.07, 0.03, 0.01, 0.0, 0.0, 0.02, 0.06, 0.13, 0.18 }.Select(x => x * total).ToArray();
+                TreeClimate madrid = TreeClimate.For(7, TreeRegion.Europe).WithRain(Curve(4, 24), Even(447d / 12), 40.42, -3.70);
+                TreeClimate losAngeles = TreeClimate.For(8, TreeRegion.NorthAmerica).WithRain(Curve(12, 23), Even(332d / 12), 34.05, -118.24);
+                TreeClimate ankara = TreeClimate.For(8, TreeRegion.Other).WithRain(Curve(-2, 23), Even(419d / 12), 39.93, 32.86);
+                TreeClimate davisDry = TreeClimate.For(8, TreeRegion.NorthAmerica).WithRain(Curve(8, 25), WinterRain(563), 38.54, -121.74);
+                TreeClimate cairo = TreeClimate.For(4, TreeRegion.Other).WithRain(Curve(12, 30), Even(5), 30.04, 31.24);
+                TreeClimate sydney = TreeClimate.For(14, TreeRegion.Other).WithRain(Curve(14, 24), Even(74), -33.87, 151.21);
+                TreeClimate phoenix = TreeClimate.For(4, TreeRegion.NorthAmerica).WithRain(Curve(11, 34), Even(21), 33.45, -112.07);
+                TreeClimate irvine = TreeClimate.For(6, TreeRegion.NorthAmerica).WithRain(Curve(14, 21), WinterRain(341), 33.685697, -117.825981);
+                TreeClimate clearlyDry = TreeClimate.For(6, TreeRegion.NorthAmerica).WithRain(Curve(14, 21), WinterRain(230), 33.685697, -117.825981);
+                TreeClimate inland = TreeClimate.For(6, TreeRegion.NorthAmerica).WithRain(Curve(14, 21), WinterRain(341), 33.45, -112.07);
+                Check(irvine.MildDryCoast && irvine.Code == 6 && irvine.TreeCoverKeep == losAngeles.TreeCoverKeep
+                    && Ground.TerrainSets.For(irvine, 33.685697, -117.825981, 50, 200) == Ground.TerrainSet.Temperate,
+                    "Irvine uses the Los Angeles blend and ground set while retaining its mapped climate code"); checks++;
+                Check(!clearlyDry.MildDryCoast && !inland.MildDryCoast && Ground.TerrainSets.For(phoenix) == Ground.TerrainSet.Arid,
+                    "clearly dry places and inland steppe do not take the mild dry coast's look"); checks++;
+                Check(madrid.Group == ClimateGroup.Mediterranean && madrid.TreeCoverKeep < 1 && madrid.Weight(Of(TreeGenus.Pine)) > madrid.Weight(Of(TreeGenus.Oak)), "Madrid is Mediterranean with the dry interior: " + madrid.Describe()); checks++;
+                Check(losAngeles.Group == ClimateGroup.Mediterranean && losAngeles.TreeCoverKeep < 0.8 && ankara.Group == ClimateGroup.Mediterranean && ankara.TreeCoverKeep < 0.9 && ankara.TreeCoverKeep > losAngeles.TreeCoverKeep,
+                    "Los Angeles and Ankara take a dry share: " + losAngeles.Describe() + " / " + ankara.Describe()); checks++;
+                Check(davisDry.TreeCoverKeep == 1 && davisDry.Describe() == TreeClimate.For(8, TreeRegion.NorthAmerica).Describe(), "Davis is left as it was: " + davisDry.Describe()); checks++;
+                TreeSpeciesInfo cactus = new TreeSpeciesInfo("Cactus01", 6f), eucalyptus = new TreeSpeciesInfo("EucalyptusTree01", 20f);
+                if (cactus.Genus == TreeGenus.Cactus && eucalyptus.Genus == TreeGenus.Eucalyptus)
+                {
+                    Check(cairo.Weight(cactus) < 0.1 * phoenix.Weight(cactus), "Cairo has next to no cactus, Phoenix has"); checks++;
+                    Check(sydney.Weight(eucalyptus) > 3 * sydney.Weight(Of(TreeGenus.Oak)) && cairo.Weight(eucalyptus) < 2, "eucalyptus leads Sydney"); checks++;
+                }
+                else throw new Exception("FAIL  the test names for cactus and eucalyptus are not read as those families: " + cactus.Genus + ", " + eucalyptus.Genus);
+                // Give town and wild spots the same coordinates, seeds and species. Only the town should get the accent palette.
+                var testBushes = new[] { Species("BarrelCactus01", 1), Species("AgaveBush01", 1), Species("GreenBushWild01", 1) };
+                int PickAccents(TreeOrigin origin)
+                {
+                    int[] spots = Enumerable.Range(0, 400).ToArray();
+                    var trees = new TreesPlan(spots.Select(i => (float)(i * 17)).ToArray(), spots.Select(i => (float)(i * 13)).ToArray(),
+                        spots.Select(i => (uint)i).ToArray(), Enumerable.Repeat(origin, spots.Length).ToArray(), false)
+                        .WithClasses(Enumerable.Repeat(TreeClass.Bush, spots.Length).ToArray(), 17, phoenix);
+                    return spots.Count(i => trees.Species(i, testBushes) < 2);
+                }
+                int townAccents = PickAccents(TreeOrigin.Town), wildAccents = PickAccents(TreeOrigin.TreeCover);
+                Check(townAccents < 140 && wildAccents > 200,
+                    "cactus and agave are accents in town and remain common in wild desert: " + townAccents + " / " + wildAccents); checks++;
+                Check(TreeClimate.For(7, TreeRegion.NorthAmerica).Group == ClimateGroup.ColdSteppe && TreeClimate.For(4, TreeRegion.NorthAmerica).Group == ClimateGroup.Arid, "cold steppe (BSk) is the cold dry interior, hot desert stays arid"); checks++;
+            }
             Console.WriteLine("New plants tests: PASS (" + checks + " checks)");
             return checks;
         }

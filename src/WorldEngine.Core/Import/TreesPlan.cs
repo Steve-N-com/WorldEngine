@@ -15,7 +15,13 @@ namespace WorldEngine.Core.Import
         Park,
 
         /// <summary>An OpenStreetMap orchard.</summary>
-        Orchard
+        Orchard,
+
+        /// <summary>An OpenStreetMap tree or tree row.</summary>
+        Mapped,
+
+        /// <summary>Garden and street trees on dry built-up land.</summary>
+        Town
     }
 
     /// <summary>
@@ -54,7 +60,8 @@ namespace WorldEngine.Core.Import
         private readonly TreeOrigin[] _origins;
         private readonly TreeClass[] _classes;
         private readonly uint _noiseSeed;
-        private volatile Pools? _pools;
+        private IReadOnlyList<MappedTreeSpot>? _mappedSpots;
+        private volatile Pools? _pools, _townPools;
 
         public TreesPlan(float[] x, float[] z, uint[] seeds, TreeOrigin[] origins, bool warmClimate)
             : this(x, z, seeds, origins, warmClimate, origins?.Select(o => o == TreeOrigin.Orchard ? TreeClass.Fruit : TreeClass.Broadleaf).ToArray()!, 0u, null)
@@ -78,15 +85,47 @@ namespace WorldEngine.Core.Import
         /// <summary>The same trees with their classes decided, the request's seed for the species fields and the place's climate.</summary>
         internal TreesPlan WithClasses(TreeClass[] classes, uint noiseSeed, TreeClimate? climate, MappedTrees? mapped = null)
         {
-            var plan = new TreesPlan(_x, _z, _seeds, _origins, WarmClimate, classes, noiseSeed, climate);
-            if (mapped == null || mapped.IsEmpty) return plan;
+            var plan = new TreesPlan(_x, _z, _seeds, _origins, WarmClimate, classes, noiseSeed, climate) { _mappedSpots = _mappedSpots };
             // The genus OpenStreetMap names at each tree's place (an orchard's tree, a mapped street or park tree), TreeGenus + 1.
+            if (_mappedSpots == null && (mapped == null || mapped.IsEmpty)) return plan;
             var genus = new byte[_x.Length];
             for (int i = 0; i < genus.Length; i++)
-                if (classes[i] != TreeClass.Bush && mapped.GenusAt(_x[i], _z[i]) is TreeGenus g) genus[i] = (byte)((int)g + 1);
+            {
+                TreeGenus? fromMap = _mappedSpots != null && i < _mappedSpots.Count ? _mappedSpots[i].Genus : mapped?.GenusAt(_x[i], _z[i]);
+                if (classes[i] != TreeClass.Bush && fromMap is TreeGenus g) genus[i] = (byte)((int)g + 1);
+            }
             plan._mappedGenus = genus;
             return plan;
         }
+
+        internal TreesPlan WithMappedSpots(IReadOnlyList<MappedTreeSpot> spots)
+        {
+            if (spots.Count == 0) return this;
+            int count = spots.Count + Count;
+            var x = new float[count];
+            var z = new float[count];
+            var seeds = new uint[count];
+            var origins = new TreeOrigin[count];
+            for (int i = 0; i < spots.Count; i++)
+            {
+                MappedTreeSpot spot = spots[i];
+                x[i] = spot.X;
+                z[i] = spot.Z;
+                seeds[i] = spot.Seed;
+                origins[i] = TreeOrigin.Mapped;
+            }
+            _x.CopyTo(x, spots.Count);
+            _z.CopyTo(z, spots.Count);
+            _seeds.CopyTo(seeds, spots.Count);
+            _origins.CopyTo(origins, spots.Count);
+            return new TreesPlan(x, z, seeds, origins, WarmClimate) { _mappedSpots = spots };
+        }
+
+        internal MappedLeaf LeafAt(int tree, MappedTrees? mapped) =>
+            _mappedSpots != null && tree < _mappedSpots.Count ? _mappedSpots[tree].Leaf : mapped?.LeafAt(_x[tree], _z[tree]) ?? MappedLeaf.Unknown;
+
+        /// <summary>The OpenStreetMap node or way that supplied a mapped tree.</summary>
+        public string? MappedSourceId(int tree) => _mappedSpots != null && tree < _mappedSpots.Count ? _mappedSpots[tree].SourceId : null;
 
         private byte[]? _mappedGenus;
 
@@ -112,8 +151,7 @@ namespace WorldEngine.Core.Import
         internal uint Seed(int tree) => _seeds[tree];
 
         /// <summary>
-        /// True near the equator (within 30 degrees), where palms suit the place; elsewhere the
-        /// Mod leaves palms out of the species list.
+        /// True where palms suit the place: near the equator and on mild dry coasts.
         /// </summary>
         public bool WarmClimate { get; }
 
@@ -140,8 +178,19 @@ namespace WorldEngine.Core.Import
             if (MappedGenus(tree) is TreeGenus genus && pools.OfGenus(genus) is int[] of
                 && (genus == TreeGenus.Other ? of.Where(i => species[i].Class == TreeClass.Fruit).ToArray() : of) is int[] named && named.Length > 0)
                 return named[(int)(TreeScatter.Mix(_seeds[tree] ^ 0x1F83D9ABu) % (uint)named.Length)];
+            if (_origins[tree] == TreeOrigin.Town)
+            {
+                Pools? townPools = _townPools;
+                if (townPools == null || !ReferenceEquals(townPools.List, species))
+                    _townPools = townPools = new Pools(species, species.Select(s => s.Class).ToArray(),
+                        species.Select(s => (Climate?.Weight(s) ?? 1d) * TownAccent(s.Genus)).ToArray(), WarmClimate);
+                return Pick(tree, townPools);
+            }
             return Pick(tree, pools);
         }
+
+        private static double TownAccent(TreeGenus genus) =>
+            genus == TreeGenus.Cactus || genus == TreeGenus.Succulent ? 0.04d : 1d;
 
         /// <summary>
         /// As <see cref="Species(int, IReadOnlyList{TreeSpeciesInfo})"/> for a list known only by

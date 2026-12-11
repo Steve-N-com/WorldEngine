@@ -67,6 +67,7 @@ namespace WorldEngine.Mod.Import
                 + (others > 0 ? ", and " + others + " paths or tracks meeting them" : string.Empty)
                 + (nodes > 0 ? " and " + nodes + " junctions" : string.Empty)
                 + (recheck.NoPreview > 0 ? "; " + recheck.NoPreview + " pieces gave no preview" : string.Empty)
+                + (recheck.EditorOnlyPieces > 0 ? "; " + recheck.EditorOnlyPieces + " more pieces lie on a surface (a parking lot's pavement) that only the editor treats as solid: a city does not refuse them, the editor does" : string.Empty)
                 + ". A player cannot join a road or pipe to such a piece, or to the roads meeting it, without rebuilding it";
             foreach (RoadRecheckSystem.Refusal r in edges.OrderBy(r => r.X).ThenBy(r => r.Z).Take(400))
                 yield return "Would be refused now: " + r.Prefab + ", " + r.Length.ToString("F1") + " m, at (" + r.X.ToString("F0") + ", " + r.Z.ToString("F0") + "): " + r.Reasons;

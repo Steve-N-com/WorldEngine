@@ -36,6 +36,10 @@ namespace WorldEngine.Core.Tests
             // Ticket-122: the channels narrowed beside a road.
             foreach (ReportEntry e in result.Report.Layers.Where(l => l.Layer == Layer.Water).SelectMany(l => l.Entries).Where(e => e.Reason.Contains("narrowed beside the road")))
                 Console.WriteLine("  narrowed: " + e.Outcome + " " + e.Feature + ": " + e.Reason);
+            foreach (ReportEntry e in result.Report.Layers.Where(l => l.Layer == Layer.Water).SelectMany(l => l.Entries).Where(e => e.Reason.Contains("mountain torrent")))
+                Console.WriteLine("  torrent: " + e.Feature);
+            foreach (WorldEngine.Core.Import.WaterBody b in result.Plan.Water!.Bodies.Where(b => b.Sources.Count > 0 && b.Course.Count > 1))
+                Console.WriteLine("  watered: " + b.Feature + " (" + b.Sources.Count + " sources)");
             Console.WriteLine("ROADS CUT AT WATER: " + result.Report.Layers.Where(l => l.Layer == Layer.Roads).SelectMany(l => l.Entries).Count(e => e.Reason.Contains("crosses water and is not marked as a bridge"))
                 + ", unmapped crossings built as bridges " + result.Report.Layers.Where(l => l.Layer == Layer.Roads).SelectMany(l => l.Entries).Count(e => e.Reason.Contains("without a mapped bridge: built as a bridge")));
             // Ticket-123: culverts carried on, creeks left dry for want of an outlet.

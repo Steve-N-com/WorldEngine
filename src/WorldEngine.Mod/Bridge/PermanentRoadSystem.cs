@@ -48,6 +48,13 @@ namespace WorldEngine.Mod.Bridge
         private double _ownSeconds;
         private bool _busy;
 
+        internal const string Fences = "fences and hedges";
+
+        internal void StopFences()
+        {
+            if (_what == Fences) _cursor = _queue.Count;
+        }
+
         public bool IsBusy => _busy;
         public string Progress { get; private set; } = string.Empty;
         public double Share => _queue.Count == 0 ? 1d : (double)_cursor / _queue.Count;
@@ -164,6 +171,17 @@ namespace WorldEngine.Mod.Bridge
 
         protected override void OnUpdate()
         {
+            try { Step(); }
+            catch (Exception ex) when (_what == Fences)
+            {
+                Abandon();
+                Result = "Fence and hedge placement ended early: " + ex.Message;
+                Import.ImportLog.Write(Result);
+            }
+        }
+
+        private void Step()
+        {
             if (!_busy && _diagnose > 0 && --_diagnose == 0) Diagnose();
             if (!_busy && _groundCheck > 0 && --_groundCheck == 0) GroundCheck();
             if (!_busy) return;
@@ -179,7 +197,7 @@ namespace WorldEngine.Mod.Bridge
                 TerrainHeightData heights = World.GetOrCreateSystemManaged<TerrainSystem>().GetHeightData(true);
                 if (!heights.isCreated) throw new InvalidOperationException("the terrain heights are not available");
                 if (_what == "roads") KeepTerrain(heights);
-                else if (KeptTerrain(out TerrainHeightData before))
+                else if (_what != Fences && KeptTerrain(out TerrainHeightData before))
                 {
                     CompareTerrain(ref before, ref heights);
                     heights = before;
@@ -216,8 +234,8 @@ namespace WorldEngine.Mod.Bridge
                 if (usable.Count > 0)
                 {
                     NativeArray<Entity> created = EntityManager.CreateEntity(_archetype, usable.Count, Allocator.Persistent);
-                    for (int i = 0; i < usable.Count; i++) Write(created[i], _queue[usable[i].Index], usable[i].Prefab, _curves[usable[i].Index].Curve, _curves[usable[i].Index].Elevation);
                     _live.Add((_frame, created));
+                    for (int i = 0; i < usable.Count; i++) Write(created[i], _queue[usable[i].Index], usable[i].Prefab, _curves[usable[i].Index].Curve, _curves[usable[i].Index].Elevation);
                     _emitted += usable.Count;
                 }
                 Progress = "Building " + _what + " (permanent definitions): " + _cursor.ToString(CultureInfo.InvariantCulture) + " of " + _queue.Count.ToString(CultureInfo.InvariantCulture);
@@ -225,13 +243,16 @@ namespace WorldEngine.Mod.Bridge
             else if (_live.Count == 0 && ++_settle >= 8)
             {
                 int edges = _allEdges.CalculateEntityCount();
-                Result = "Built in one step, without the game's road tool: " + _emitted + " of " + _queue.Count + " planned " + _what + " pieces" + AlongText() + " handed to the game"
+                Result = _what == Fences
+                    ? "Handed " + _emitted + " of " + _queue.Count + " planned fence and hedge pieces to the game"
+                        + (_noPrefab > 0 ? " (" + _noPrefab + " missing a drawable prefab)." : ".")
+                    : "Built in one step, without the game's road tool: " + _emitted + " of " + _queue.Count + " planned " + _what + " pieces" + AlongText() + " handed to the game"
                     + (_noPrefab > 0 ? " (" + _noPrefab + " left out: the game has no such type)" : string.Empty) + "; the game made " + (edges - _edgesBefore) + " edges of them in "
                     + _clock.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s (" + _frame + " frames, " + _ownSeconds.ToString("0.00", CultureInfo.InvariantCulture)
                     + " s own code). No piece is previewed or checked by the game this way; the re-check of built roads says how many it would refuse in a city.";
                 Import.ImportLog.Write(Result);
                 _diagnose = _what == "roads" ? 40 : 0;
-                _groundCheck = 40;
+                _groundCheck = _what == Fences ? 0 : 40;
                 _busy = false;
             }
             _ownSeconds += (Stopwatch.GetTimestamp() - began) / (double)Stopwatch.Frequency;
@@ -941,6 +962,7 @@ namespace WorldEngine.Mod.Bridge
         // One position for every piece meeting at an endpoint: the game joins equal positions into one node.
         private float3 End(string endpoint, RoadPoint p, float elevation, ref TerrainHeightData heights)
         {
+            if (_what == Fences) return Ground(ref heights, p);
             string key = _network + endpoint;
             if (_endpoints.TryGetValue(key, out float3 known)) return known;
             // One position for a place at one height: a street ending exactly under a bridge's joint keeps its own height.
@@ -968,7 +990,8 @@ namespace WorldEngine.Mod.Bridge
         {
             if (_prefabs.TryGetValue(prefabId, out Entity entity)) return entity;
             var inspector = new RoadPrefabCapabilityInspector(World);
-            if (inspector.TryResolveStablePrefab(prefabId, out RoadPrefabSelection selection)) entity = selection.Entity;
+            if (_what == Fences) entity = FencePrefabInspector.Resolve(World, prefabId);
+            else if (inspector.TryResolveStablePrefab(prefabId, out RoadPrefabSelection selection)) entity = selection.Entity;
             else if (!inspector.TryResolveTrackPrefab(prefabId, out entity)
                 && !new PathPrefabCapabilityInspector(World).TryResolveStablePrefab(prefabId, out entity)) entity = Entity.Null;
             _prefabs.Add(prefabId, entity);

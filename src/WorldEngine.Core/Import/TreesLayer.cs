@@ -11,11 +11,9 @@ using WorldEngine.Core.Trees;
 namespace WorldEngine.Core.Import
 {
     /// <summary>
-    /// The Trees Layer: trees where ESA WorldCover shows tree cover, plus OpenStreetMap parks and
-    /// orchards, on a jittered grid at the requested density, thinned evenly to the density's cap,
-    /// and kept clear of every <see cref="KeepClear"/> area (water today; road, path and rail
-    /// corridors are added by the planner as those Layers come). One failed source leaves the
-    /// other's trees and is reported.
+    /// Places mapped trees first, then scatters the remaining tree budget over ESA WorldCover tree
+    /// cover and OpenStreetMap parks and orchards. All trees stay clear of the <see cref="KeepClear"/>
+    /// areas; a failed source leaves the other sources' trees.
     /// </summary>
     internal static class TreesLayer
     {
@@ -24,7 +22,7 @@ namespace WorldEngine.Core.Import
 
         public static async Task<TreesPlan?> PlanAsync(ImportRequest request, MapCoordinateContext context, ISourceData source,
             IProgress<string>? progress, List<ReportEntry> report, IReadOnlyList<KeepClear> keepClear, CancellationToken token,
-            TerrainPlan? terrain = null, List<string>? notes = null)
+            TerrainPlan? terrain = null, List<string>? notes = null, ClimatePlan? rain = null, Task<StreetTrees>? streetTrees = null)
         {
             notes ??= new List<string>();
             WorldCover? cover = null;
@@ -38,49 +36,88 @@ namespace WorldEngine.Core.Import
                 coverFailure = ex.Message;
             }
 
+            BuildingFootprints? buildings = null;
+            string? footprintGap = null;
             VectorTileGreenery? greenery = null;
             string greeneryFailure = string.Empty;
             try
             {
                 WaterLayer.VectorTileSet tiles = await WaterLayer.DownloadTiles(context, source, progress, "Trees", "park and orchard", token).ConfigureAwait(false);
                 progress?.Report("Trees: reading parks and orchards");
-                greenery = new VectorTileGreenery(context, tiles.Zoom, GreeneryResolution);
+                if (tiles.Zoom == 14) buildings = new BuildingFootprints(request.Scale);
+                else footprintGap = "the vector tiles are too coarse";
+                greenery = new VectorTileGreenery(context, tiles.Zoom, GreeneryResolution, buildings);
                 for (int k = 0; k < tiles.Count; k++)
                 {
                     token.ThrowIfCancellationRequested();
-                    greenery.AddTile(tiles.X(k), tiles.Y(k), tiles.Bytes(k));
+                    byte[] bytes = tiles.Bytes(k);
+                    if (bytes.Length == 0) footprintGap ??= "one or more vector tiles are empty";
+                    greenery.AddTile(tiles.X(k), tiles.Y(k), bytes);
                 }
             }
             catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
             {
                 greeneryFailure = ex.Message;
+                footprintGap = ex.Message;
                 greenery = null;
+                buildings = null;
             }
 
             if (cover == null)
-                report.Add(new ReportEntry(Outcome.Skipped, "Tree cover", "the ESA WorldCover download failed, so "
-                    + (greenery == null ? "no trees were planned" : "only parks and orchards got trees") + " (" + coverFailure + ")"));
+                report.Add(new ReportEntry(Outcome.Skipped, "Tree cover", "the ESA WorldCover download failed (" + coverFailure + ")"));
             if (greenery == null)
-                report.Add(new ReportEntry(Outcome.Skipped, "Parks and orchards", "the OpenStreetMap park and orchard download failed, so "
-                    + (cover == null ? "no trees were planned" : "only the tree cover got trees") + " (" + greeneryFailure + ")"));
-            if (cover == null && greenery == null) return null;
+                report.Add(new ReportEntry(Outcome.Skipped, "Parks and orchards", "the OpenStreetMap park and orchard download failed (" + greeneryFailure + ")"));
+
+            StreetTrees? mappedSource = null;
+            try
+            {
+                if (streetTrees != null) mappedSource = await streetTrees.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+            {
+                report.Add(new ReportEntry(Outcome.Skipped, "Mapped trees", "the OpenStreetMap tree and tree row download failed (" + ex.Message + ")"));
+            }
+            if (cover == null && greenery == null && (mappedSource == null || mappedSource.Features.Count == 0)) return null;
+            if (mappedSource?.Features.Count > 0 && footprintGap != null)
+                notes.Add("Mapped trees: some building footprints could not be checked (" + footprintGap + "); other clearance rules still apply.");
 
             progress?.Report("Trees: scattering trees");
             TreeClimate zone = request.ForceClimateZone is int forced
                 ? TreeClimate.For(forced, TreeClimate.RegionOf(context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees))
                 : TreeClimate.ForMap(context);
+            if (rain != null && !(request.ForceClimateZone is int))
+                zone = zone.WithRain(rain.Months.Select(m => m.TemperatureCelsius).ToList(), rain.Months.Select(m => m.PrecipitationMillimetres).ToList(), context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees);
             notes.Add("Climate: " + zone.Describe());
             // Dry places keep only part of the tree-cover spots, chosen by a hash of the spot's
             // position, so marginal satellite tree cover does not become forest. A dropped spot in a
             // park or orchard (watered, planted) still gets that park's or orchard's tree.
             double coverKeep = zone.TreeCoverKeep;
+            TreeOrigin townOrigin = zone.HasAridBlend ? TreeOrigin.Town : TreeOrigin.TreeCover;
             int dryThinned = 0;
+            int townTrees = 0, mangroveTrees = 0;
             Func<double, double, TreeOrigin?> ground = (x, z) =>
             {
                 if (cover != null)
                 {
                     Wgs84Coordinate p = context.CS2ToReal(new Cs2HorizontalCoordinate(x, z));
-                    if (cover.ClassAt(p.LatitudeDegrees, p.LongitudeDegrees) == WorldCover.TreeCover)
+                    byte land = cover.ClassAt(p.LatitudeDegrees, p.LongitudeDegrees);
+                    // Mangroves are woods the land cover files under their own class.
+                    if (land == WorldCover.Mangroves) { Interlocked.Increment(ref mangroveTrees); return TreeOrigin.TreeCover; }
+                    // Built-up land: the land cover names one class per 10 m, so the garden and street trees between buildings are
+                    // not in its tree cover (the owner, Isla Mujeres 2026-12-06: a town full of palms came out bare). A share of the
+                    // spots there gets a tree; a mapped park or orchard still decides first.
+                    if (land == WorldCover.BuiltUp)
+                    {
+                        TreeOrigin? planted = greenery?.At(x, z);
+                        if (planted != null) return planted;
+                        double townUnit = SpotUnit(x + 13.7d, z - 7.1d);
+                        if (townUnit >= TownTreeShare) return null;
+                        // A dry climate thins the town's trees by the same share as the tree cover.
+                        if (townUnit >= TownTreeShare * coverKeep) { Interlocked.Increment(ref dryThinned); return null; }
+                        Interlocked.Increment(ref townTrees);
+                        return townOrigin;
+                    }
+                    if (land == WorldCover.TreeCover)
                     {
                         if (coverKeep >= 1d || SpotUnit(x, z) < coverKeep) return TreeOrigin.TreeCover;
                         TreeOrigin? planted = greenery?.At(x, z);
@@ -92,53 +129,71 @@ namespace WorldEngine.Core.Import
             };
             TreeDensity density = request.TreeDensity;
             int cap = TreeScatter.Cap(density);
-            bool warm = Math.Abs(context.CenterWgs84.LatitudeDegrees) <= TreesPlan.WarmLatitudeDegrees;
-            ScatterResult result = TreeScatter.Scatter(context.GeometryProfile.Cs2WidthMeters, TreeScatter.Spacing(density), cap, ground, keepClear, warm, token);
+            bool warm = zone.MildDryCoast || Math.Abs(context.CenterWgs84.LatitudeDegrees) <= TreesPlan.WarmLatitudeDegrees;
+            double mapWidth = context.GeometryProfile.Cs2WidthMeters;
+            IReadOnlyList<KeepClear> mappedKeepClear = buildings == null ? keepClear
+                : keepClear.Append(new KeepClear("buildings", buildings.BlocksMappedTree)).ToArray();
+            List<MappedTreeSpot> planted = MappedTreePlanting.Plan(mappedSource?.Features ?? Array.Empty<StreetTrees.Feature>(),
+                mapWidth, cap, mappedKeepClear, report, token);
+            IReadOnlyList<KeepClear> scatterKeepClear = planted.Count == 0 ? keepClear
+                : keepClear.Concat(new[] { MappedTreePlanting.ClearScatterAround(planted) }).ToArray();
+            ScatterResult result = TreeScatter.Scatter(mapWidth, TreeScatter.Spacing(density), cap - planted.Count, ground, scatterKeepClear, warm, token);
 
+            if (townTrees + mangroveTrees > 0)
+                notes.Add("Tree spots outside the land cover's tree cover (before roads, water and the density cap take theirs): " + Count(townTrees)
+                    + " garden and street trees scattered over built-up land (" + (TownTreeShare * coverKeep * 100d).ToString("0", CultureInfo.InvariantCulture) + "% of the spots there), " + Count(mangroveTrees) + " in mangroves");
             progress?.Report("Trees: choosing species");
             var climate = new ForestClimate(context.CenterWgs84.LatitudeDegrees, terrain, context.GeometryProfile.Cs2WidthMeters, zone);
             uint noiseSeed = RequestSeed(context);
             // What OpenStreetMap says about the trees here; without it (no answer, nothing mapped) the climate decides alone.
             MappedTrees? mapped = null;
-            try
+            if (result.Trees.Count > 0)
             {
-                progress?.Report("Trees: reading mapped tree types");
-                mapped = await MappedTrees.DownloadAsync(context, source, token).ConfigureAwait(false);
+                try
+                {
+                    progress?.Report("Trees: reading types for scattered trees");
+                    mapped = await MappedTrees.DownloadAsync(context, source, token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
+                {
+                    report.Add(new ReportEntry(Outcome.Approximated, "Types of scattered trees",
+                        "the OpenStreetMap tree types could not be downloaded (" + ex.Message + "); scattered tree types come from the climate"));
+                }
             }
-            catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
-            {
-                report.Add(new ReportEntry(Outcome.Approximated, "Tree types from the map", "the OpenStreetMap tree types could not be downloaded (" + ex.Message + "); every tree's kind comes from the climate"));
-            }
-            TreesPlan trees = result.Trees.WithClasses(SpeciesMix.Classes(result.Trees, noiseSeed, climate, token, mapped), noiseSeed, zone, mapped);
+            TreesPlan allSpots = result.Trees.WithMappedSpots(planted);
+            TreesPlan trees = allSpots.WithClasses(SpeciesMix.Classes(allSpots, noiseSeed, climate, token, mapped), noiseSeed, zone, mapped);
             if (mapped != null)
             {
                 int byLeaf = 0, byGenus = 0;
                 for (int i = 0; i < trees.Count; i++)
                 {
                     if (trees.MappedGenus(i) != null) byGenus++;
-                    else if (mapped.LeafAt(trees.X(i), trees.Z(i)) != MappedLeaf.Unknown) byLeaf++;
+                    else if (trees.LeafAt(i, mapped) != MappedLeaf.Unknown) byLeaf++;
                 }
                 notes.Add("Tree types from OpenStreetMap: " + mapped.Summary() + ". Of " + Count(trees.Count) + " trees, " + Count(byGenus) + " take the genus the map names and "
                     + Count(byLeaf) + " the mapped leaf type (broadleaved or needle trees); the rest come from the climate");
             }
-            if (trees.Count > 0) notes.Add("Species mix (tree cover and parks): " +MixText(trees, request.TreeSpecies ?? TreeSpeciesInfo.BaseGame, zone, token));
+            if (trees.Count > 0) notes.Add("Species mix: " + MixText(trees, request.TreeSpecies ?? TreeSpeciesInfo.BaseGame, zone, token));
             if (dryThinned > 0)
-                report.Add(new ReportEntry(Outcome.Skipped, "Tree-cover spots in a dry climate", "the climate is arid (Köppen " + KoppenGeiger.Symbol(zone.Code)
+                report.Add(new ReportEntry(Outcome.Skipped, "Tree-cover spots in a dry climate", "the climate is dry (Köppen " + KoppenGeiger.Symbol(zone.Code)
                     + "), where satellite tree cover is mostly sparse, so only " + (coverKeep * 100).ToString("0", CultureInfo.InvariantCulture)
                     + "% of the tree-cover spots get a tree", dryThinned));
             Dictionary<TreeOrigin, int> counts = trees.CountByOrigin();
             Add(report, counts, TreeOrigin.TreeCover, "Trees in tree cover", "ESA WorldCover tree cover");
+            Add(report, counts, TreeOrigin.Town, "Trees in built-up land", "garden and street trees scattered over ESA WorldCover built-up land");
             Add(report, counts, TreeOrigin.Park, "Trees in parks", "scattered over " + Count(greenery?.Parks ?? 0) + " OpenStreetMap park(s)");
             Add(report, counts, TreeOrigin.Orchard, "Trees in orchards", "planted in " + Count(greenery?.Orchards ?? 0) + " OpenStreetMap orchard(s)");
-            for (int k = 0; k < keepClear.Count; k++)
+            for (int k = 0; k < scatterKeepClear.Count; k++)
                 if (result.KeptClear[k] > 0)
-                    report.Add(new ReportEntry(Outcome.Skipped, "Tree spots on " + keepClear[k].What, "kept clear of " + keepClear[k].What, result.KeptClear[k]));
+                    report.Add(new ReportEntry(Outcome.Skipped, k < keepClear.Count ? "Tree spots on " + keepClear[k].What : "Scattered trees near mapped trees",
+                        "kept clear of " + scatterKeepClear[k].What, result.KeptClear[k]));
             if (result.Thinned > 0)
                 report.Add(new ReportEntry(Outcome.Skipped, "Trees over the density cap", "the " + density + " density places at most "
-                    + Count(cap) + " trees; " + Count(result.Candidates) + " were planned and thinned evenly across the map to " + Count(trees.Count),
+                    + Count(cap) + " trees; " + Count(result.Candidates) + " scattered spots were thinned evenly across the map to "
+                    + Count(result.Trees.Count) + " after reserving " + Count(planted.Count) + " mapped trees",
                     result.Thinned));
             if (trees.Count == 0)
-                report.Add(new ReportEntry(Outcome.Skipped, "Trees", "no tree cover, park or orchard within the map"));
+                report.Add(new ReportEntry(Outcome.Skipped, "Trees", "no places for trees were found within the map"));
             return trees;
         }
 
@@ -147,9 +202,12 @@ namespace WorldEngine.Core.Import
 
         /// <summary>
         /// "OakTree01 48%, PineTree01 9%, ... (of 16 species; bushes 8%); orchards: 67,570 fruit trees":
-        /// each species' share of the tree-cover and park trees, counted with the list the Mod plants
+        /// each species' share of the trees outside orchards, counted with the list the Mod plants
         /// from; orchards always grow fruit trees and are counted apart.
         /// </summary>
+        /// <summary>The share of tree spots on built-up land that get a garden or street tree (less in dry places, by the climate's own share).</summary>
+        private const double TownTreeShare = 0.15d;
+
         private static string MixText(TreesPlan trees, IReadOnlyList<TreeSpeciesInfo> species, TreeClimate zone, CancellationToken token)
         {
             var counts = new int[species.Count];

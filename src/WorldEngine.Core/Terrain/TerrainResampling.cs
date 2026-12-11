@@ -95,14 +95,55 @@ namespace WorldEngine.Core.Terrain
             float? unresolvedFill,
             CancellationToken token)
         {
+            if (repairRadius < 0 || repairRadius > 16)
+                throw new ArgumentOutOfRangeException(nameof(repairRadius));
+            var (values, initial, method, maxErr) = ReadSamples(context, source, width, height, resamplingKernel, token);
+
+            int repaired = Repair(values, width, height, repairRadius, token);
+            int unresolved = 0;
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (!float.IsNaN(values[i]))
+                    continue;
+                if (unresolvedFill.HasValue)
+                    values[i] = unresolvedFill.Value;
+                else
+                    unresolved++;
+            }
+
+            if (unresolved > 0)
+                throw new InvalidOperationException("Terrain contains " + unresolved + " unresolved NoData samples after bounded repair.");
+
+            // The grid spans the CS2 footprint; every consumer (hydrology conditioning, grade profiles, water placement)
+            // works in CS2 metres. Equal to the real-world spacing only at 1:1 scale.
+            // Known, accepted offset: samples sit on the grid corners (spacing W / (n - 1)), while the
+            // game reads its heightmap at texel centres (TerrainSystem.GetHeightData, spacing W / n).
+            // The difference grows from 0 at the centre to half a texel at the edges (about 1.75 m on
+            // the playable map, 7 m on the world map); every Layer plans against the same grid, so
+            // they stay consistent with each other. Changing it touches every consumer of the grid.
+            double spacing = context.GeometryProfile.Cs2WidthMeters / (width - 1);
+            return new TerrainSamplingResult(
+                new TerrainGrid(width, height, spacing, values),
+                initial,
+                repaired,
+                unresolved,
+                repairRadius == 0 ? "none" : "nearest-valid-radius-" + repairRadius,
+                method,
+                maxErr,
+                resamplingKernel);
+        }
+
+        /// <summary>Samples a source before NoData repair so another source can supply missing heights.</summary>
+        internal (float[] Values, int NoData, string Transform, double MaxError) ReadSamples(
+            MapCoordinateContext context, TerrainRaster source, int width, int height,
+            TerrainResamplingKernel resamplingKernel, CancellationToken token)
+        {
             if (context == null)
                 throw new ArgumentNullException(nameof(context));
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
             if (width < 2 || height < 2)
                 throw new ArgumentOutOfRangeException(nameof(width));
-            if (repairRadius < 0 || repairRadius > 16)
-                throw new ArgumentOutOfRangeException(nameof(repairRadius));
             if (resamplingKernel != TerrainResamplingKernel.Bilinear && resamplingKernel != TerrainResamplingKernel.BoundedCatmullRom)
                 throw new ArgumentOutOfRangeException(nameof(resamplingKernel));
 
@@ -171,38 +212,7 @@ namespace WorldEngine.Core.Terrain
                 }
             }
 
-            int repaired = Repair(values, width, height, repairRadius, token);
-            int unresolved = 0;
-            for (int i = 0; i < values.Length; i++)
-            {
-                if (!float.IsNaN(values[i]))
-                    continue;
-                if (unresolvedFill.HasValue)
-                    values[i] = unresolvedFill.Value;
-                else
-                    unresolved++;
-            }
-
-            if (unresolved > 0)
-                throw new InvalidOperationException("Terrain contains " + unresolved + " unresolved NoData samples after bounded repair.");
-
-            // The grid spans the CS2 footprint; every consumer (hydrology conditioning, grade profiles, water placement)
-            // works in CS2 metres. Equal to the real-world spacing only at 1:1 scale.
-            // Known, accepted offset: samples sit on the grid corners (spacing W / (n - 1)), while the
-            // game reads its heightmap at texel centres (TerrainSystem.GetHeightData, spacing W / n).
-            // The difference grows from 0 at the centre to half a texel at the edges (about 1.75 m on
-            // the playable map, 7 m on the world map); every Layer plans against the same grid, so
-            // they stay consistent with each other. Changing it touches every consumer of the grid.
-            double spacing = context.GeometryProfile.Cs2WidthMeters / (width - 1);
-            return new TerrainSamplingResult(
-                new TerrainGrid(width, height, spacing, values),
-                initial,
-                repaired,
-                unresolved,
-                repairRadius == 0 ? "none" : "nearest-valid-radius-" + repairRadius,
-                method,
-                maxErr,
-                resamplingKernel);
+            return (values, initial, method, maxErr);
         }
 
         private static float SampleSource(TerrainRaster source,double x,double y,TerrainResamplingKernel kernel)

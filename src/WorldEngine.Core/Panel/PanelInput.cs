@@ -53,9 +53,16 @@ namespace WorldEngine.Core.Panel
         public const bool RecheckBuiltRoads = true;
         /// <summary>The built-roads, placement-flags and road-warnings tables are not written: they are large and only for finding faults.</summary>
         public const bool DiagnosticTables = false;
+        /// <summary>Parking lots are still a trial: off unless the player turns them on (the owner, 2026-12-07).</summary>
+        public const bool ParkingLots = false;
+        public const bool MappedGroundPaint = true;
+        public const bool RealSeaFloor = true;
 
-        /// <summary>Every Layer is checked at first.</summary>
-        public static IEnumerable<Layer> Layers => (Layer[])Enum.GetValues(typeof(Layer));
+        /// <summary>The Layers offered by the panel, in Layer order.</summary>
+        public static IEnumerable<Layer> AllLayers => ImportPlan.ApplyOrder.OrderBy(l => l);
+
+        /// <summary>The Layers checked when the player has no saved preferences.</summary>
+        public static IEnumerable<Layer> Layers => AllLayers;
     }
 
     /// <summary>
@@ -72,6 +79,9 @@ namespace WorldEngine.Core.Panel
         public Smoothing Smoothing { get; set; } = PanelDefaults.Smoothing;
         public bool RecheckBuiltRoads { get; set; } = PanelDefaults.RecheckBuiltRoads;
         public bool DiagnosticTables { get; set; } = PanelDefaults.DiagnosticTables;
+        public bool ParkingLots { get; set; } = PanelDefaults.ParkingLots;
+        public bool MappedGroundPaint { get; set; } = PanelDefaults.MappedGroundPaint;
+        public bool RealSeaFloor { get; set; } = PanelDefaults.RealSeaFloor;
 
         /// <summary>The option "Use Road Builder roads" as chosen or remembered; it applies only while Road Builder is usable (<see cref="PanelModel.UsesRoadBuilder"/>).</summary>
         public bool WantRoadBuilder { get; set; } = PanelDefaults.WantRoadBuilder;

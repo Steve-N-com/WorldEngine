@@ -82,7 +82,7 @@ namespace WorldEngine.Core.Water
             if (fine.Resolution % n != 0) throw new ArgumentException("The fine sea must be a whole multiple of the sea mask.", nameof(fineSea));
             int factor = fine.Resolution / n;
             double cellMetres = grid.GridSpacingMeters * (grid.Width - 1) / n, pixelMetres = cellMetres / factor;
-            float[] shoreDistance = DistanceToLand(sea, n);
+            float[] shoreDistance = GridDistance.ToNearestSeed(n, i => !sea[i]);
             bool[] nearShore = NearShore(fine, n, factor);
             var values = new float[checked(grid.Width * grid.Height)];
             // A sample at (row, column) lies row * spacing south of the north edge.
@@ -297,46 +297,6 @@ namespace WorldEngine.Core.Water
             double nx = -Math.Sin(angle), ny = Math.Cos(angle);
             double fitted = Math.Abs((u - mx) * nx + (v - my) * ny);
             return Math.Max(nearest - FitTolerance, Math.Min(nearest + FitTolerance, fitted));
-        }
-
-        /// <summary>Chamfer distance, in cells, from each cell to the nearest land cell; 0 on land.</summary>
-        private static float[] DistanceToLand(bool[] sea, int n)
-        {
-            const float diagonal = 1.41421356f;
-            var d = new float[sea.Length];
-            for (int i = 0; i < d.Length; i++) d[i] = sea[i] ? float.MaxValue : 0f;
-            for (int r = 0; r < n; r++)
-                for (int c = 0; c < n; c++)
-                {
-                    int i = r * n + c;
-                    if (c > 0) Relax(i, i - 1, 1f);
-                    if (r > 0)
-                    {
-                        Relax(i, i - n, 1f);
-                        if (c > 0) Relax(i, i - n - 1, diagonal);
-                        if (c < n - 1) Relax(i, i - n + 1, diagonal);
-                    }
-                }
-            for (int r = n - 1; r >= 0; r--)
-                for (int c = n - 1; c >= 0; c--)
-                {
-                    int i = r * n + c;
-                    if (c < n - 1) Relax(i, i + 1, 1f);
-                    if (r < n - 1)
-                    {
-                        Relax(i, i + n, 1f);
-                        if (c < n - 1) Relax(i, i + n + 1, diagonal);
-                        if (c > 0) Relax(i, i + n - 1, diagonal);
-                    }
-                }
-            return d;
-
-            void Relax(int i, int j, float w)
-            {
-                if (d[j] == float.MaxValue) return;
-                float v = d[j] + w;
-                if (v < d[i]) d[i] = v;
-            }
         }
     }
 }

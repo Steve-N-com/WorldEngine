@@ -31,9 +31,17 @@ namespace WorldEngine.Core.Import
         /// <param name="dryChannels">The lines of the streams carved as dry channels; null for none.</param>
         public WaterPlan(int resolution, double mapSizeMetres, bool[] sea, IEnumerable<WaterBody> bodies, float[]? seedDepths = null, float[]? seedSurfaces = null,
             IEnumerable<IReadOnlyList<CoursePoint>>? dryChannels = null, Water.CoastMask? fineSea = null)
+            : this(dryChannels?.Select(course => (course, (ReportEntry?)null)), resolution, mapSizeMetres, sea, bodies, seedDepths, seedSurfaces, fineSea)
+        {
+        }
+
+        internal WaterPlan(IEnumerable<(IReadOnlyList<CoursePoint> Course, ReportEntry? Report)>? dryChannels,
+            int resolution, double mapSizeMetres, bool[] sea, IEnumerable<WaterBody> bodies,
+            float[]? seedDepths = null, float[]? seedSurfaces = null, Water.CoastMask? fineSea = null)
         {
             _fineSea = fineSea;
-            _dryChannels = dryChannels?.ToArray() ?? new IReadOnlyList<CoursePoint>[0];
+            _dryChannels = dryChannels?.ToArray() ?? Array.Empty<(IReadOnlyList<CoursePoint>, ReportEntry?)>();
+            DryChannels = _dryChannels.Select(c => c.Course).ToArray();
             if (seedSurfaces != null && seedSurfaces.Length != (sea?.Length ?? 0))
                 throw new ArgumentException("The seed surfaces must hold resolution x resolution cells.", nameof(seedSurfaces));
             _seedSurfaces = seedSurfaces;
@@ -96,10 +104,10 @@ namespace WorldEngine.Core.Import
         /// The lines of the streams carved as shallow dry channels (no water is placed in them, but
         /// the game's water can run along them), in CS2 metres; their surface heights are NaN.
         /// </summary>
-        public IReadOnlyList<IReadOnlyList<CoursePoint>> DryChannels => _dryChannels;
+        public IReadOnlyList<IReadOnlyList<CoursePoint>> DryChannels { get; }
 
-        private readonly IReadOnlyList<IReadOnlyList<CoursePoint>> _dryChannels;
-        private Dictionary<(int, int), List<(CoursePoint A, CoursePoint B)>>? _channelGrid;
+        private readonly IReadOnlyList<(IReadOnlyList<CoursePoint> Course, ReportEntry? Report)> _dryChannels;
+        private Dictionary<(int, int), List<(CoursePoint A, CoursePoint B, ReportEntry? Report)>>? _channelGrid;
         private const double ChannelGridMetres = 64d;
 
         /// <summary>How far either side of its line a dry stream channel is carved, in CS2 metres.</summary>
@@ -109,36 +117,48 @@ namespace WorldEngine.Core.Import
         /// The distance from a point to the nearest dry stream channel's carved edge (0 inside it), or
         /// infinity when none lies within <paramref name="within"/> metres of it.
         /// </summary>
-        public double DistanceToDryChannel(double x, double z, double within)
+        public double DistanceToDryChannel(double x, double z, double within) =>
+            DistanceToDryChannel(x, z, within, out _);
+
+        // Only a decision linked to a channel that covers this point can account for the cell.
+        internal double DistanceToDryChannel(double x, double z, double within, out ReportEntry? report)
         {
+            report = null;
             if (_dryChannels.Count == 0) return double.PositiveInfinity;
             if (_channelGrid == null)
             {
-                var grid = new Dictionary<(int, int), List<(CoursePoint, CoursePoint)>>();
-                foreach (IReadOnlyList<CoursePoint> line in _dryChannels)
+                var grid = new Dictionary<(int, int), List<(CoursePoint, CoursePoint, ReportEntry?)>>();
+                foreach (var (line, decision) in _dryChannels)
                     for (int i = 0; i + 1 < line.Count; i++)
                     {
                         CoursePoint a = line[i], b = line[i + 1];
                         for (int gx = (int)Math.Floor(Math.Min(a.X, b.X) / ChannelGridMetres); gx <= (int)Math.Floor(Math.Max(a.X, b.X) / ChannelGridMetres); gx++)
                             for (int gz = (int)Math.Floor(Math.Min(a.Z, b.Z) / ChannelGridMetres); gz <= (int)Math.Floor(Math.Max(a.Z, b.Z) / ChannelGridMetres); gz++)
                             {
-                                if (!grid.TryGetValue((gx, gz), out var list)) grid.Add((gx, gz), list = new List<(CoursePoint, CoursePoint)>());
-                                list.Add((a, b));
+                                if (!grid.TryGetValue((gx, gz), out var list)) grid.Add((gx, gz), list = new List<(CoursePoint, CoursePoint, ReportEntry?)>());
+                                list.Add((a, b, decision));
                             }
                     }
                 _channelGrid = grid;
             }
             double reach = within + DryChannelHalfWidthMetres, best = double.PositiveInfinity;
+            double bestReported = DryChannelHalfWidthMetres;
             for (int gx = (int)Math.Floor((x - reach) / ChannelGridMetres); gx <= (int)Math.Floor((x + reach) / ChannelGridMetres); gx++)
                 for (int gz = (int)Math.Floor((z - reach) / ChannelGridMetres); gz <= (int)Math.Floor((z + reach) / ChannelGridMetres); gz++)
                 {
                     if (!_channelGrid.TryGetValue((gx, gz), out var list)) continue;
-                    foreach ((CoursePoint a, CoursePoint b) in list)
+                    foreach (var (a, b, decision) in list)
                     {
                         double dx = b.X - a.X, dz = b.Z - a.Z, l2 = dx * dx + dz * dz;
                         double t = l2 > 0 ? Math.Max(0, Math.Min(1, ((x - a.X) * dx + (z - a.Z) * dz) / l2)) : 0;
                         double ex = a.X + dx * t - x, ez = a.Z + dz * t - z;
-                        best = Math.Min(best, Math.Sqrt(ex * ex + ez * ez));
+                        double distance = Math.Sqrt(ex * ex + ez * ez);
+                        best = Math.Min(best, distance);
+                        if (decision != null && distance <= bestReported)
+                        {
+                            bestReported = distance;
+                            report = decision;
+                        }
                     }
                 }
             double edge = Math.Max(0, best - DryChannelHalfWidthMetres);

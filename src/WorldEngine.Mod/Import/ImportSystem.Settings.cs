@@ -23,6 +23,9 @@ namespace WorldEngine.Mod.Import
         /// <summary>The built-roads, placement-flags and road-warnings tables are written to the reports folder.</summary>
         private bool _diagnosticTables = PanelDefaults.DiagnosticTables;
 
+        /// <summary>Every mapped surface car park is laid out and built (the trial experiments.txt "parking=all" ran alone before).</summary>
+        private bool _wantParkingLots = PanelDefaults.ParkingLots;
+
         private readonly HashSet<string> _openGroups = new HashSet<string>(StringComparer.Ordinal);
         private string _settingsPath = string.Empty;
         private string _savedSettings = string.Empty;
@@ -35,6 +38,9 @@ namespace WorldEngine.Mod.Import
             // No payload: each trigger flips the switch; ignored while an Import runs.
             AddBinding(new TriggerBinding(group, "toggleRecheckBuiltRoads", () => { if (_step == Step.Idle) _recheckBuiltRoads = !_recheckBuiltRoads; }));
             AddBinding(new TriggerBinding(group, "toggleDiagnosticTables", () => { if (_step == Step.Idle) _diagnosticTables = !_diagnosticTables; }));
+            AddBinding(new TriggerBinding(group, "toggleParkingLots", () => { if (_step == Step.Idle) _wantParkingLots = !_wantParkingLots; }));
+            AddBinding(new TriggerBinding(group, "toggleMappedGroundPaint", () => { if (_step == Step.Idle) _panel.MappedGroundPaint = !_panel.MappedGroundPaint; }));
+            AddBinding(new TriggerBinding(group, "toggleRealSeaFloor", () => { if (_step == Step.Idle) _panel.RealSeaFloor = !_panel.RealSeaFloor; }));
         }
 
         private void ToggleAdvancedGroup(string id)
@@ -68,6 +74,9 @@ namespace WorldEngine.Mod.Import
             _forceInvalidShape = settings.ForceInvalidShape;
             _recheckBuiltRoads = settings.RecheckBuiltRoads;
             _diagnosticTables = settings.DiagnosticTables;
+            _wantParkingLots = settings.ParkingLots;
+            _panel.MappedGroundPaint = settings.MappedGroundPaint;
+            _panel.RealSeaFloor = settings.RealSeaFloor;
             // The file is written only once a setting changes, so untouched settings follow the defaults.
             _savedSettings = settings.ToText();
         }
@@ -79,7 +88,8 @@ namespace WorldEngine.Mod.Import
             {
                 DetailLevel = _detailLevel, Layers = _selected.ToArray(), TreeDensity = _treeDensity, Smoothing = _smoothing, RoadClasses = _roadClasses,
                 WantRoadBuilder = _wantRoadBuilder, ForceInvalidShape = _forceInvalidShape,
-                RecheckBuiltRoads = _recheckBuiltRoads, DiagnosticTables = _diagnosticTables,
+                RecheckBuiltRoads = _recheckBuiltRoads, DiagnosticTables = _diagnosticTables, ParkingLots = _wantParkingLots,
+                MappedGroundPaint = _panel.MappedGroundPaint, RealSeaFloor = _panel.RealSeaFloor,
             }.ToText();
             if (text == _savedSettings || _settingsPath.Length == 0) return;
             // Once per change, written or not, so a failing disk is not retried every frame.

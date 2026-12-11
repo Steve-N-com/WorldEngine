@@ -84,8 +84,9 @@ namespace WorldEngine.Core.Import
         internal static (List<(RoadSubmission Road, RoadTypeChoice Choice)> Pieces, int Merged, int Left,
             IReadOnlyDictionary<string, RoadPoint[]> Origins, HashSet<string> KeepCarriageways) Plan(
             List<(RoadSubmission Road, RoadTypeChoice Choice)> edges, Dictionary<RoadSubmission, RoadPoint[]> lines,
-            IReadOnlyDictionary<string, CarriagewayFacts> facts, RoadCatalogue catalogue, List<ReportEntry> report,
-            Func<string, bool> legacySource, Func<RoadSubmission, IEnumerable<RoadSubmission>> fitMapped,
+            IReadOnlyDictionary<string, CarriagewayFacts> facts, IReadOnlyDictionary<string, TransportWaySemantics> semantics,
+            IReadOnlyDictionary<string, int?> laneFillStreets, RoadCatalogue catalogue, List<ReportEntry> report,
+            Func<string, bool> legacySource, Func<RoadSubmission, RoadType, bool, IEnumerable<RoadSubmission>> fitMapped,
             HashSet<string> restrictedJunctions, HashSet<string> viaWays)
         {
             var mapped = new HashSet<RoadSubmission>(lines.Keys);
@@ -122,24 +123,37 @@ namespace WorldEngine.Core.Import
                     line.AddRange((item.Reverse ? item.Edge.Line.Reverse() : item.Edge.Line).Skip(line.Count == 0 ? 0 : 1));
                 bool grouped = block.Count > 1;
                 bool locked = grouped || folded.Contains(first.Road.PieceId);
+                IEnumerable<(Edge Edge, bool Reverse)> candidates = block;
+                if (grouped && block.Any(e => laneFillStreets.TryGetValue(e.Edge.Road.SourceId, out int? lanes) && lanes.HasValue))
+                {
+                    // Choose one type for the block, letting its own mapped lanes take precedence.
+                    var mappedLanes = block.Where(e => semantics[e.Edge.Road.SourceId] is
+                        { Lanes: not null } or { LanesForward: not null } or { LanesBackward: not null }).ToArray();
+                    if (mappedLanes.Length > 0) candidates = mappedLanes;
+                }
                 // Keep the block at street width if part of it needs a street.
-                var candidates = catalogue.RoadBuilderTypes.Count != 0 && block.Any(e => !e.Edge.Choice.Best.IsRoadBuilderAlley)
-                    ? block.Where(e => !e.Edge.Choice.Best.IsRoadBuilderAlley) : block;
+                if (catalogue.RoadBuilderTypes.Count != 0 && candidates.Any(e => !e.Edge.Choice.Best.IsRoadBuilderAlley))
+                    candidates = candidates.Where(e => !e.Edge.Choice.Best.IsRoadBuilderAlley);
                 var lead = candidates.GroupBy(e => e.Edge.Choice.Best.PrefabId, StringComparer.Ordinal)
                     .OrderByDescending(g => g.Sum(e => e.Edge.Length)).ThenBy(g => g.Key, StringComparer.Ordinal)
                     .First().OrderByDescending(e => e.Edge.Length).First();
                 Edge leading = lead.Edge;
                 RoadTypeChoice choice = leading.Choice;
+                RoadType? asymmetric = AsymmetricType(lead, block);
+                bool reverseType = asymmetric != null && asymmetric.ForwardLanes != semantics[leading.Road.SourceId].LanesForward;
+                if (asymmetric != null) choice = new RoadTypeChoice(asymmetric, Array.Empty<RoadType>());
                 var start = block.First.Value;
                 var end = block.Last.Value;
                 if (!grouped && mapped.Contains(first.Road))
                 {
-                    pieces.AddRange(fitMapped(first.Road).Select(s => (s, choice)));
+                    pieces.AddRange(fitMapped(first.Road, choice.Best, reverseType).Select(s => (s, choice)));
                     continue;
                 }
                 string from = start.Reverse ? start.Edge.Road.EndEndpoint : start.Edge.Road.StartEndpoint;
                 string to = end.Reverse ? end.Edge.Road.StartEndpoint : end.Edge.Road.EndEndpoint;
-                if (lead.Reverse && choice.Best.IsRoadBuilder && choice.Best.HasAsymmetricLayout)
+                bool reverseBlock = asymmetric != null ? lead.Reverse != reverseType
+                    : lead.Reverse && choice.Best.IsRoadBuilder && choice.Best.HasAsymmetricLayout;
+                if (reverseBlock)
                 {
                     line.Reverse();
                     (from, to) = (to, from);
@@ -161,7 +175,7 @@ namespace WorldEngine.Core.Import
                         && block.All(e => mapped.Contains(e.Edge.Road)))
                     {
                         foreach (var item in block)
-                            pieces.AddRange(fitMapped(item.Edge.Road).Select(s => (s, item.Edge.Choice)));
+                            pieces.AddRange(fitMapped(item.Edge.Road, item.Edge.Choice.Best, false).Select(s => (s, item.Edge.Choice)));
                         continue;
                     }
                 }
@@ -175,10 +189,26 @@ namespace WorldEngine.Core.Import
                         a, b, curve.A, curve.B, curve.C, curve.D, leading.Road.Name), choice));
                 }
                 if (grouped && curves.Count > 0)
-                    foreach (Edge edge in block.Select(x => x.Edge))
+                    foreach (var item in block)
+                    {
+                        Edge edge = item.Edge;
                         Note(edge.Road.Feature, "its pieces were simplified into one street block"
                             + (edge.Road.Feature == leading.Road.Feature ? string.Empty : " with road " + leading.Road.SourceId)
                             + " using " + choice.Best.PrefabId);
+                        if (asymmetric != null)
+                        {
+                            bool reversed = item.Reverse != reverseBlock;
+                            int forward = (reversed ? asymmetric.BackwardLanes : asymmetric.ForwardLanes)!.Value;
+                            int backward = (reversed ? asymmetric.ForwardLanes : asymmetric.BackwardLanes)!.Value;
+                            TransportWaySemantics tags = semantics[edge.Road.SourceId];
+                            if (tags.LanesForward < forward || tags.LanesBackward < backward || tags.Lanes < forward + backward)
+                            {
+                                string note = FormattableString.Invariant($"an asymmetric block uses {choice.Best.PrefabId}, which gives this way {forward} forward and {backward} backward lanes");
+                                string prior = notes[edge.Road.Feature];
+                                if (!prior.Contains(note)) notes[edge.Road.Feature] = prior + "; " + note;
+                            }
+                        }
+                    }
 
                 string Joint(int i) => id + ":joint:" + i.ToString(CultureInfo.InvariantCulture);
 
@@ -194,7 +224,8 @@ namespace WorldEngine.Core.Import
                         if (arms.Length != 2) return;
                         RoadSubmission partner = arms[0] == current.Edge.Road ? arms[1] : arms[0];
                         if (!byRoad.TryGetValue(partner, out Edge next) || done.Contains(next) || !MayGroup(next)
-                            || !Continues(current.Edge, next, node, facts)) return;
+                            || !Continues(current.Edge, next, node, facts)
+                            || CrossesLaneFillBoundary(current.Edge.Road.SourceId, next.Road.SourceId)) return;
                         bool reverse = atStart == (partner.StartEndpoint == node);
                         if (reverse && next.Choice.Best.OneWay) return;
                         done.Add(next);
@@ -210,6 +241,35 @@ namespace WorldEngine.Core.Import
             }
             return (pieces, divided.Merged, divided.Left, divided.JunctionOrigins!, divided.KeepCarriageways!);
 
+            RoadType? AsymmetricType((Edge Edge, bool Reverse) lead, IEnumerable<(Edge Edge, bool Reverse)> block)
+            {
+                Edge leading = lead.Edge;
+                TransportWaySemantics tags = semantics[leading.Road.SourceId];
+                if (leading.Choice.Best.OneWay || tags.IsRoundabout || tags.LanesForward is not int forward
+                    || tags.LanesBackward is not int backward || forward == backward
+                    || tags.Lanes.HasValue && tags.Lanes != (long)forward + backward
+                    || leading.Choice.Best.ForwardLanes == forward && leading.Choice.Best.BackwardLanes == backward)
+                    return null;
+
+                foreach (var item in block)
+                {
+                    TransportWaySemantics member = semantics[item.Edge.Road.SourceId];
+                    if (folded.Contains(item.Edge.Road.PieceId)) return null;
+                    bool reversed = item.Reverse != lead.Reverse;
+                    if (!FitsMappedLanes(member, reversed ? backward : forward, reversed ? forward : backward))
+                        return null;
+                }
+
+                return catalogue.FindAsymmetricStreet(facts[leading.Road.SourceId].Class, forward, backward, RoadsLayer.HasCycleLane(tags));
+            }
+
+            bool CrossesLaneFillBoundary(string a, string b)
+            {
+                if (!laneFillStreets.ContainsKey(a) && !laneFillStreets.ContainsKey(b)) return false;
+                return semantics[a].Highway != semantics[b].Highway
+                    || !string.Equals(semantics[a].Name.Trim(), semantics[b].Name.Trim(), StringComparison.OrdinalIgnoreCase);
+            }
+
             bool MayGroup(Edge edge) => edge.Road.Name.Length > 0
                 && !viaWays.Contains(edge.Road.SourceId)
                 && (!legacySource(edge.Road.SourceId) || notes.ContainsKey(edge.Road.Feature));
@@ -218,6 +278,20 @@ namespace WorldEngine.Core.Import
             {
                 if (!notes.ContainsKey(feature)) notes.Add(feature, reason);
             }
+        }
+
+        private static bool FitsMappedLanes(TransportWaySemantics tags, int forward, int backward)
+        {
+            if (tags.LanesBothWays > 0 || tags.LanesForward > forward || tags.LanesBackward > backward)
+                return false;
+            if (tags.Lanes is not int total) return true;
+            if (total > (long)forward + backward) return false;
+
+            // When just one direction is tagged, the total still sets a minimum for the other.
+            if (tags.LanesForward is int f) return tags.LanesBackward.HasValue || total - f <= backward;
+            if (tags.LanesBackward is int b) return total - b <= forward;
+            if (tags.LanesBothWays == null && total % 2 != 0) return false;
+            return (total + 1L) / 2 <= Math.Min(forward, backward);
         }
 
         private static List<RoadCurveFit.Cubic> Fit(List<RoadPoint> line, RoadType type, bool loop)

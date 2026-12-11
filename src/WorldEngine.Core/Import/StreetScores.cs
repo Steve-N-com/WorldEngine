@@ -13,6 +13,12 @@ namespace WorldEngine.Core.Import
         internal const double MaximumMergeMove = 2 * MaximumEndMove;
         private const int CellMetres = 32;
 
+        internal static (double Along, double Sideways) EndMove(RoadPoint origin, RoadPoint unit, RoadPoint target)
+        {
+            double x = target.X - origin.X, z = target.Z - origin.Z;
+            return (Math.Abs(x * unit.X + z * unit.Z), Math.Abs(x * unit.Z - z * unit.X));
+        }
+
         public static string Measure(RoadsPlan plan, int crossings, int overlaps)
         {
             RoadSubmission[] ground = plan.Submissions.Where(p => p.Level == 0).ToArray();

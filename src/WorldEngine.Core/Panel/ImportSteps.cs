@@ -26,9 +26,13 @@ namespace WorldEngine.Core.Panel
         OutsideConnections,
         RoadUpgrades,
         RoadNames,
+        TransitStops,
+        Fences,
         Trees,
         NaturalResources,
         Climate,
+        /// <summary>The opt-in parking lot trial.</summary>
+        Parking,
         /// <summary>The lakes and rivers placed again and checked to hold water.</summary>
         WaterCheck,
         /// <summary>The road warnings and the re-check of built roads under the rules of a city.</summary>
@@ -38,9 +42,9 @@ namespace WorldEngine.Core.Panel
     /// <summary>A selected Layer that could not be planned, or failed while it was applied; the rest of the Import carries on.</summary>
     public sealed class LayerProblem
     {
-        public LayerProblem(Layer layer, string reason, bool whilePlanning)
+        public LayerProblem(Layer layer, string reason, bool whilePlanning, bool partial = false)
         {
-            Layer = layer; Reason = reason ?? string.Empty; WhilePlanning = whilePlanning;
+            Layer = layer; Reason = reason ?? string.Empty; WhilePlanning = whilePlanning; Partial = partial;
         }
 
         public Layer Layer { get; }
@@ -48,6 +52,7 @@ namespace WorldEngine.Core.Panel
 
         /// <summary>True: the Layer could not be planned (often a failed download); false: it failed on the map.</summary>
         public bool WhilePlanning { get; }
+        public bool Partial { get; }
     }
 
     /// <summary>The fixed list of steps derived from the Layers selected, and the Layers that planned nothing.</summary>
@@ -64,13 +69,14 @@ namespace WorldEngine.Core.Panel
         /// plans nothing keeps its step, which passes at once, so the count does not change. The check
         /// of built roads is a step only while its Developer switch is on.
         /// </summary>
-        public static IReadOnlyList<ImportStep> For(IEnumerable<Layer> layers, bool recheckBuiltRoads)
+        public static IReadOnlyList<ImportStep> For(IEnumerable<Layer> layers, bool recheckBuiltRoads, bool parkingLots = false)
         {
-            var selected = new HashSet<Layer>(layers);
+            var selected = new HashSet<Layer>(layers.Where(ImportPlan.ApplyOrder.Contains));
             bool roads = selected.Contains(Layer.Roads);
             return ((ImportStep[])Enum.GetValues(typeof(ImportStep))).Where(step => step switch
             {
                 ImportStep.Planning => true,
+                ImportStep.Parking => roads && parkingLots,
                 ImportStep.WaterCheck => selected.Contains(Layer.Water),
                 ImportStep.RoadCheck => roads && recheckBuiltRoads,
                 _ => selected.Contains(LayerOf(step)) && (roads || !NeedRoads.Contains(LayerOf(step))),
@@ -96,8 +102,14 @@ namespace WorldEngine.Core.Panel
             {
                 if (step == ImportStep.Planning || step == ImportStep.WaterCheck || step == ImportStep.RoadCheck) continue;
                 Layer layer = LayerOf(step);
-                if (planned(layer) || (NeedRoads.Contains(layer) && !planned(Layer.Roads))) continue;
                 LayerReport? entries = report.Layers.FirstOrDefault(l => l.Layer == layer);
+                if (layer == Layer.Fences && entries != null
+                    && entries.Notes.Any(note => note.StartsWith(FencesLayer.MissingTileNote, StringComparison.Ordinal)))
+                {
+                    problems.Add(new LayerProblem(layer, "the map servers did not return all the data", whilePlanning: true, partial: planned(layer)));
+                    continue;
+                }
+                if (planned(layer) || (NeedRoads.Contains(layer) && !planned(Layer.Roads))) continue;
                 if (entries == null || entries.Entries.Count == 0 || entries.Entries.Any(e => e.Outcome != Outcome.Skipped)) continue;
                 if (MayHaveNothing.Contains(layer) && !entries.Entries.Any(e => e.Reason.StartsWith("could not be planned: ", StringComparison.Ordinal))) continue;
                 problems.Add(new LayerProblem(layer, entries.Entries[0].Reason, whilePlanning: true));
@@ -117,10 +129,12 @@ namespace WorldEngine.Core.Panel
             Layer.CulDeSacs => plan.CulDeSacs != null,
             Layer.Rail => plan.Rail != null,
             Layer.Paths => plan.Paths != null,
+            Layer.Fences => plan.Fences != null,
             Layer.TrafficControl => plan.TrafficControl != null,
             Layer.OutsideConnections => plan.OutsideConnections != null,
             Layer.RoadUpgrades => plan.RoadUpgrades != null,
             Layer.RoadNames => plan.RoadNames != null,
+            Layer.TransitStops => plan.TransitStops != null,
             Layer.Trees => plan.Trees != null,
             Layer.NaturalResources => plan.NaturalResources != null,
             Layer.Climate => plan.Climate != null,

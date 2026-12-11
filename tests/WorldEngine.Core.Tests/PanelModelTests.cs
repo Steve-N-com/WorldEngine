@@ -169,15 +169,15 @@ namespace WorldEngine.Core.Tests
         }
 
         /// <summary>
-        /// Ticket #95: the beta reads 0.9.0-beta.3 in the panel (the Mod passes its informational
+        /// Ticket #95: the beta reads 0.9.0-beta.7 in the panel (the Mod passes its informational
         /// version, with the commit after "+") and in what the mod tells the services it downloads
         /// from; the short credits line names every source of the full credits.
         /// </summary>
         private static void TheBetaVersion()
         {
-            Check(View(new PanelInput { ModVersion = "0.9.0-beta.3+1a2b3c4d" }).VersionLine == "Version 0.9.0-beta.3+1a2b3c4d", "version: the panel shows the beta version");
-            Check(ClientIdentity.Version == "0.9.0-beta.3", "version: the version Core sends: " + ClientIdentity.Version);
-            Check(ClientIdentity.UserAgent == "WorldEngine-CS2-mod/0.9.0-beta.3 (Cities: Skylines II map importer)", "version: the User-Agent: " + ClientIdentity.UserAgent);
+            Check(View(new PanelInput { ModVersion = "0.9.0-beta.7+1a2b3c4d" }).VersionLine == "Version 0.9.0-beta.7+1a2b3c4d", "version: the panel shows the beta version");
+            Check(ClientIdentity.Version == "0.9.0-beta.7", "version: the version Core sends: " + ClientIdentity.Version);
+            Check(ClientIdentity.UserAgent == "WorldEngine-CS2-mod/0.9.0-beta.7 (Cities: Skylines II map importer)", "version: the User-Agent: " + ClientIdentity.UserAgent);
             string line = View(new PanelInput()).Texts["showCredits"];
             Check(new[] { "OpenStreetMap", "OpenFreeMap", "ESA WorldCover", "USGS", "Copernicus", "NASA POWER", "Beck et al." }.All(line.Contains),
                 "version: the short credits line names every source: " + line);
@@ -202,9 +202,9 @@ namespace WorldEngine.Core.Tests
             string Parts(string id) => string.Join(",", groups.AdvancedGroups.Single(g => g.Toggle.Id == id).Sections);
             Check(Parts("area") == "place,scaleStepper", "advanced: Area holds the place fields and the Scale stepper: " + Parts("area"));
             Check(Parts("build") == "layers", "advanced: What to build holds the Layers: " + Parts("build"));
-            Check(Parts("look") == "treeDensity,smoothing", "advanced: Look holds tree density and terrain smoothing: " + Parts("look"));
+            Check(Parts("look") == "treeDensity,smoothing,mappedGroundPaint,realSeaFloor", "advanced: Look includes both surface controls: " + Parts("look"));
             Check(groups.AdvancedGroups.All(g => !g.Sections.Contains("goTo")), "advanced: no Go to; it is only on the finished screen (ticket #96)");
-            Check(Parts("roads") == "roadClasses,roadBuilder", "advanced: Roads holds the road classes and Road Builder roads: " + Parts("roads"));
+            Check(Parts("roads") == "roadClasses,roadBuilder,parkingLots", "advanced: Roads holds the road classes, Road Builder roads and parking lots: " + Parts("roads"));
             // A player's request: only the freeways, to fill in the rest by hand. All, or any combination of the four classes.
             string Chips(PanelInput input) => string.Join("|", View(input).RoadClasses.Select(c => c.Label + (c.Checked ? "*" : "") + (c.Enabled ? "" : "-")));
             Check(Chips(new PanelInput()) == "All*|Highways|Arterials|Collectors|Local", "road classes: All by default: " + Chips(new PanelInput()));
@@ -236,9 +236,10 @@ namespace WorldEngine.Core.Tests
                 "Water: Water",
                 "Roads and paths: Roads RoadNames TrafficControl CulDeSacs Roundabouts RoadUpgrades Paths OutsideConnections",
                 "Rail: Rail",
-                "Nature: Trees NaturalResources",
+                "Nature: Trees Fences NaturalResources",
             }), "advanced: the Layers under Land, Water, Roads and paths, Rail and Nature: " + string.Join(" / ", layerGroups));
-            Check(groups.LayerGroups.Sum(g => g.Layers.Count) == 15, "advanced: every Layer is in one Layer group");
+            Check(groups.LayerGroups.SelectMany(g => g.Layers).Select(l => l.Id).OrderBy(id => id)
+                .SequenceEqual(PanelDefaults.AllLayers.Select(l => l.ToString()).OrderBy(id => id)), "advanced: every Layer is in one Layer group");
         }
 
         /// <summary>Ticket #84: the Developer group's switches and the player defaults.</summary>
@@ -254,9 +255,29 @@ namespace WorldEngine.Core.Tests
             Check(!switched.ForceInvalidShape.Checked && !switched.RecheckBuiltRoads.Checked && switched.DiagnosticTables.Checked, "developer: each switch shows its setting");
             PanelView busy = View(new PanelInput { Busy = true });
             Check(!busy.ForceInvalidShape.Enabled && !busy.RecheckBuiltRoads.Enabled && !busy.DiagnosticTables.Enabled, "developer: the switches are disabled while generating");
+            var off = View(new PanelInput { MappedGroundPaint = false, RealSeaFloor = false });
+            Check(view.MappedGroundPaint.Checked && view.RealSeaFloor.Checked && view.MappedGroundPaint.Enabled && view.RealSeaFloor.Enabled
+                && !off.MappedGroundPaint.Checked && !off.RealSeaFloor.Checked
+                && !busy.MappedGroundPaint.Enabled && !busy.RealSeaFloor.Enabled,
+                "look: both surface options start on, can be turned off, and are locked while generating");
             string json = view.ToJson();
+            Check(json.Contains("\"mappedGroundPaint\":{\"id\":\"mappedGroundPaint\"") && json.Contains("\"realSeaFloor\":{\"id\":\"realSeaFloor\""),
+                "look: both surface options are sent to the panel");
             Check(json.Contains("\"recheckBuiltRoads\":{\"id\":\"recheckBuiltRoads\"") && json.Contains("\"diagnosticTables\":{\"id\":\"diagnosticTables\""), "developer: the JSON holds both switches");
             Check(PanelDefaults.ForceInvalidShape && PanelDefaults.RecheckBuiltRoads && !PanelDefaults.DiagnosticTables, "developer: the player defaults");
+            // The owner 2026-12-07: parking lots are a trial, off unless the player turns them on.
+            Check(!PanelDefaults.ParkingLots && view.ParkingLots.Id == "parkingLots" && !view.ParkingLots.Checked && view.ParkingLots.Enabled
+                && view.ParkingLots.Label == "[ ] Parking lots (trial)", "parking lots: off by default: " + view.ParkingLots.Label);
+            Check(View(new PanelInput { ParkingLots = true }).ParkingLots.Checked && !busy.ParkingLots.Enabled && json.Contains("\"parkingLots\":{\"id\":\"parkingLots\""),
+                "parking lots: shows its setting, disabled while generating, in the JSON");
+            Check(!new PanelSettings().ParkingLots && PanelSettings.Parse(new PanelSettings { ParkingLots = true }.ToText()).ParkingLots, "parking lots: saved and read back");
+            var parking = View(new PanelInput { Busy = true, Layers = new[] { Layer.Roads }, ParkingLots = true,
+                Step = ImportStep.Parking, Progress = PanelTexts.ParkingProgress(120, 2400) });
+            Check(parking.StepLine.Contains("Building parking lots") && parking.Progress == "Building parking lots: 120 of 2,400",
+                "parking lots: shows the count with diagnostic tables off and the Climate Layer off");
+            Check(ImportSteps.For(new[] { Layer.Roads }, false, parkingLots: true).SequenceEqual(new[] { ImportStep.Planning, ImportStep.Roads, ImportStep.Parking })
+                && !ImportSteps.For(new[] { Layer.Climate }, false, parkingLots: true).Contains(ImportStep.Parking),
+                "parking lots: its own step when Roads and the trial are selected");
         }
 
         /// <summary>Ticket #84: every option, simple and Advanced, has a tooltip of one or two sentences.</summary>
@@ -264,7 +285,7 @@ namespace WorldEngine.Core.Tests
         {
             PanelView view = View(new PanelInput { RoadBuilderPresent = true, RoadBuilderReason = string.Empty });
             var options = view.Layers.Concat(view.DetailLevels).Concat(view.TreeDensities).Concat(view.Smoothings)
-                .Concat(new[] { view.ForceInvalidShape, view.RecheckBuiltRoads, view.DiagnosticTables, view.RoadBuilder, view.ScaleDown, view.ScaleUp, view.Import, view.Go })
+                .Concat(new[] { view.ForceInvalidShape, view.RecheckBuiltRoads, view.DiagnosticTables, view.ParkingLots, view.MappedGroundPaint, view.RealSeaFloor, view.RoadBuilder, view.ScaleDown, view.ScaleUp, view.Import, view.Go })
                 .Select(c => (c.Id, c.Tooltip))
                 .Concat(new[] { "search", "place", "scale", "goTo" }.Select(k => (k, view.Tooltips.TryGetValue(k, out string tip) ? tip : string.Empty)))
                 .ToArray();
@@ -275,11 +296,11 @@ namespace WorldEngine.Core.Tests
                 "tooltips: forcing says what it does and what off does");
             Check(view.DiagnosticTables.Tooltip == "Writes large tables of the built roads, placement flags and road warnings to the reports folder. Only for finding faults.",
                 "tooltips: the diagnostic tables say what they write");
-            Check(view.Layers.Single(l => l.Id == "Rail").Tooltip == "Surface railway and tram tracks. No stations, stops or subway.", "tooltips: a Layer's own tooltip");
-            Check(view.Layers.Select(l => l.Tooltip).Distinct().Count() == 15, "tooltips: each Layer has its own");
+            Check(view.Layers.Single(l => l.Id == "Rail").Tooltip == "Surface railway and tram tracks.", "tooltips: a Layer's own tooltip");
+            Check(view.Layers.Select(l => l.Tooltip).Distinct().Count() == view.Layers.Count, "tooltips: each Layer has its own");
             Check(view.DetailLevels.All(d => d.Tooltip == view.DetailLevels[0].Tooltip) && view.Smoothings.All(s => s.Tooltip == view.Smoothings[0].Tooltip),
                 "tooltips: the choices of one option share its tooltip");
-            Check(view.ToJson().Contains("\"tooltip\":\"Surface railway and tram tracks. No stations, stops or subway.\""), "tooltips: the JSON carries a control's tooltip");
+            Check(view.ToJson().Contains("\"tooltip\":\"Surface railway and tram tracks.\""), "tooltips: the JSON carries a control's tooltip");
             Check(view.ToJson().Contains("\"tooltips\":{\"search\":"), "tooltips: the JSON carries the fields' tooltips");
         }
 
@@ -287,11 +308,11 @@ namespace WorldEngine.Core.Tests
         private static void RememberedSettings()
         {
             var defaults = new PanelSettings();
-            Check(defaults.DetailLevel == DetailLevel.Streets && defaults.Layers.Count == 15 && defaults.ForceInvalidShape && defaults.RecheckBuiltRoads && !defaults.DiagnosticTables
+            Check(defaults.DetailLevel == DetailLevel.Streets && defaults.Layers.Count == 16 && defaults.ForceInvalidShape && defaults.RecheckBuiltRoads && !defaults.DiagnosticTables
                 && defaults.TreeDensity == TreeDensity.Medium && defaults.Smoothing == Smoothing.Light && !defaults.WantRoadBuilder, "settings: the player defaults");
             string text = defaults.ToText();
             Check(text == "# World Engine panel settings. The place and the Scale are not saved.\n"
-                + "detailLevel=Streets\nlayersOff=\ntreeDensity=Medium\nsmoothing=Light\nuseRoadBuilder=false\nforceInvalidShape=true\nrecheckBuiltRoads=true\ndiagnosticTables=false\nroadClasses=All\n",
+                + "detailLevel=Streets\nlayersOn=\nlayersOff=\ntreeDensity=Medium\nsmoothing=Light\nuseRoadBuilder=false\nforceInvalidShape=true\nrecheckBuiltRoads=true\ndiagnosticTables=false\nparkingLots=false\nmappedGroundPaint=true\nrealSeaFloor=true\nroadClasses=All\n",
                 "settings: the defaults as saved: " + text);
             Check(!text.Contains("38.5449") && !text.ToLowerInvariant().Contains("scale=") && !text.Contains("latitude"), "settings: neither the place nor the Scale is saved");
 
@@ -301,13 +322,32 @@ namespace WorldEngine.Core.Tests
                 WantRoadBuilder = true, ForceInvalidShape = false, RecheckBuiltRoads = false, DiagnosticTables = true,
             };
             string saved = changed.ToText();
-            Check(saved.Contains("\nlayersOff=RoadNames,TrafficControl,CulDeSacs,Trees,Ground,Roundabouts,Rail,NaturalResources,Paths,OutsideConnections,RoadUpgrades,Climate\n"),
-                "settings: the unchecked Layers are saved, so a Layer added later starts checked: " + saved);
+            Check(saved.Contains("\nlayersOff=RoadNames,TrafficControl,CulDeSacs,Trees,Ground,Roundabouts,Rail,NaturalResources,Paths,OutsideConnections,RoadUpgrades,Climate,Fences\n"),
+                "settings: unchecked default Layers are saved: " + saved);
             PanelSettings loaded = PanelSettings.Parse(saved);
             Check(loaded.DetailLevel == DetailLevel.Everything && loaded.Layers.SequenceEqual(new[] { Layer.Terrain, Layer.Water, Layer.Roads })
                 && loaded.TreeDensity == TreeDensity.Low && loaded.Smoothing == Smoothing.Strong && loaded.WantRoadBuilder && !loaded.ForceInvalidShape
                 && !loaded.RecheckBuiltRoads && loaded.DiagnosticTables, "settings: a saved file loads back as it was");
             Check(loaded.ToText() == saved, "settings: loading and saving again changes nothing");
+
+            var oldOptIns = PanelSettings.Parse("layersOn=TransitStops,Fences\nlayersOff=Trees");
+            Check(oldOptIns.Layers.Contains(Layer.Fences) && !oldOptIns.Layers.Contains(Layer.TransitStops)
+                && oldOptIns.ToText().Contains("\nlayersOn=\nlayersOff=Trees\n"),
+                "settings: the saved Transit stops opt-in is ignored and other Layer choices are kept");
+            PanelView transitOnly = View(new PanelInput { Latitude = "38.54", Longitude = "-121.74", Layers = new[] { Layer.TransitStops } });
+            Check(!transitOnly.Import.Enabled, "settings: a legacy Transit stops selection alone cannot start an Import");
+            var removedLayerOn = PanelSettings.Parse("layersOn=BuildingStandIns,Ground\nlayersOff=Trees\ndetailLevel=Everything");
+            var removedLayerOff = PanelSettings.Parse("layersOn=Ground\nlayersOff=Trees,BuildingStandIns\ndetailLevel=Everything");
+            foreach (PanelSettings legacy in new[] { removedLayerOn, removedLayerOff })
+            {
+                Check(legacy.Layers.Contains(Layer.Ground) && !legacy.Layers.Contains(Layer.Trees)
+                    && !legacy.Layers.Any(layer => layer.ToString() == "BuildingStandIns") && legacy.DetailLevel == DetailLevel.Everything,
+                    "settings: a retired Layer name is ignored and other saved settings are kept");
+            }
+            var surfaceOptOut = PanelSettings.Parse("layersOff=Fences\nmappedGroundPaint=false\nrealSeaFloor=false");
+            var optOutRoundTrip = PanelSettings.Parse(surfaceOptOut.ToText());
+            Check(!optOutRoundTrip.Layers.Contains(Layer.Fences) && !optOutRoundTrip.MappedGroundPaint && !optOutRoundTrip.RealSeaFloor,
+                "settings: fences and both surface options can be turned off and stay off");
 
             Check(PanelSettings.Parse(null).ToText() == text && PanelSettings.Parse(string.Empty).ToText() == text && PanelSettings.Parse("not a settings file").ToText() == text,
                 "settings: no file or an unreadable one gives the defaults");
@@ -315,7 +355,7 @@ namespace WorldEngine.Core.Tests
             Check(odd.DetailLevel == DetailLevel.Streets, "settings: a number is not taken as a Detail level");
             Check(odd.TreeDensity == TreeDensity.Medium && odd.ForceInvalidShape, "settings: an unknown value keeps the default");
             Check(odd.Smoothing == Smoothing.Strong, "settings: spaces and Windows line ends are allowed");
-            Check(odd.Layers.Count == 14 && !odd.Layers.Contains(Layer.Roads), "settings: an unknown Layer name is ignored");
+            Check(odd.Layers.Count == 15 && !odd.Layers.Contains(Layer.Roads), "settings: an unknown Layer name is ignored");
         }
 
         /// <summary>A source that fails every fetch, as when the place search server is down.</summary>
@@ -336,7 +376,11 @@ namespace WorldEngine.Core.Tests
             Check(view.ScaleNote.Length == 0, "idle: no scale note at 100%");
             Check(view.ScaleDown.Enabled && view.ScaleUp.Enabled, "idle: both scale buttons are enabled at 100%");
             Check(!view.ToJson().Contains("suggestScale") && !view.ToJson().Contains("Suggest scale"), "idle: no Suggest scale button (ticket #92)");
-            Check(view.Layers.Count == 15 && view.Layers.All(l => l.Checked && l.Enabled), "idle: all 15 Layers are listed, checked and enabled");
+            Check(view.Layers.Count == PanelDefaults.AllLayers.Count() && view.Layers.All(l => l.Enabled)
+                && view.Layers.Where(l => l.Checked).Select(l => l.Id).SequenceEqual(PanelDefaults.Layers.Select(l => l.ToString())),
+                "idle: all Layers are listed and the defaults are checked");
+            Check(view.Layers.Single(l => l.Id == nameof(Layer.Fences)).Checked && view.Layers.All(l => l.Id != nameof(Layer.TransitStops)),
+                "idle: fences default on and the Transit stops checkbox is absent");
             Check(view.Layers[0].Id == "Terrain" && view.Layers[0].Label == "[x] Terrain", "idle: the first Layer is Terrain: " + view.Layers[0].Label);
             Check(view.Layers.Single(l => l.Id == "RoadUpgrades").Label == "[x] Road upgrades", "idle: a Layer name is in player words");
             Check(view.Layers.Single(l => l.Id == "CulDeSacs").Label == "[x] Turning circles" && view.Layers.Single(l => l.Id == "TrafficControl").Label == "[x] Traffic lights and signs", "idle: Layer names the player knows");
@@ -673,7 +717,7 @@ namespace WorldEngine.Core.Tests
             PanelView off = View(usable);
             Check(off.RoadBuilder.Visible && off.RoadBuilder.Enabled && !off.RoadBuilder.Checked && off.RoadBuilder.Label == "[ ] " + label,
                 "Road Builder usable: the option is shown, enabled and off by default: " + off.RoadBuilder.Label);
-            Check(off.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "roadClasses", "roadBuilder" }), "Road Builder usable: under Advanced, Roads");
+            Check(off.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "roadClasses", "roadBuilder", "parkingLots" }), "Road Builder usable: under Advanced, Roads");
             Check(off.RoadBuilderNote.Length == 0, "Road Builder usable: no note under the option");
             Check(!PanelModel.UsesRoadBuilder(usable), "Road Builder usable but off: the Import uses the game's own roads");
             usable.WantRoadBuilder = true;
@@ -695,7 +739,7 @@ namespace WorldEngine.Core.Tests
             var absent = new PanelInput { RoadBuilderPresent = false, RoadBuilderReason = string.Empty, WantRoadBuilder = remembered.WantRoadBuilder, AdvancedOpen = true, OpenGroups = allGroups };
             PanelView gone = View(absent);
             Check(!gone.RoadBuilder.Visible && !gone.RoadBuilder.Checked && !gone.RoadBuilder.Enabled, "Road Builder absent: the option is hidden");
-            Check(gone.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "roadClasses" }),
+            Check(gone.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "roadClasses", "parkingLots" }),
                 "Road Builder absent: the Roads group holds only the road classes: " + string.Join(",", gone.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections));
             Check(!PanelModel.UsesRoadBuilder(absent), "Road Builder absent: a saved on is not applied");
             Check(!View(new PanelInput { RoadBuilderReason = PanelTexts.CheckingRoadBuilder, WantRoadBuilder = true }).RoadBuilder.Visible
@@ -896,12 +940,17 @@ namespace WorldEngine.Core.Tests
             Check(shown.All(t => t.All(c => c < 128)), "texts: every panel text is ASCII, apart from the credits and the Road Builder check");
             // Spec review, wrong 3: the player reads generating, the place, the report; never Import (the glossary's word for the code).
             Check(!shown.Any(t => t.Contains("Import")), "texts: no shown text says Import: " + string.Join(" | ", shown.Where(t => t.Contains("Import"))));
-            Check(view.Credits.Count == 8 && view.Credits[1].StartsWith("Roads, paths, rail, road names, mapped street trees and place search: \u00a9 OpenStreetMap contributors"), "texts: the eight data credits");
+            Check(view.Credits.Count == 10
+                && view.Credits.Any(line => line.StartsWith("Roads, paths, rail, road names, mapped street trees and place search: \u00a9 OpenStreetMap contributors", StringComparison.Ordinal))
+                && !view.Credits.Any(line => line.Contains("CHMv2"))
+                && view.Credits.Any(line => line.StartsWith("US sea-floor preview: ", StringComparison.Ordinal))
+                && view.Credits.Any(line => line.StartsWith("European sea-floor preview: ", StringComparison.Ordinal)),
+                "texts: the data credits include OpenStreetMap and regional bathymetry, and no canopy height");
 
             string json = view.ToJson();
             using var document = System.Text.Json.JsonDocument.Parse(json);
             System.Text.Json.JsonElement root = document.RootElement;
-            Check(!root.GetProperty("busy").GetBoolean() && root.GetProperty("layers").GetArrayLength() == 15, "json: busy and the Layers");
+            Check(!root.GetProperty("busy").GetBoolean() && root.GetProperty("layers").GetArrayLength() == PanelDefaults.AllLayers.Count(), "json: busy and the Layers");
             Check(root.GetProperty("summary").GetArrayLength() == view.Summary.Count && root.GetProperty("summary")[0].GetString() == view.Summary[0], "json: the summary lines");
             Check(root.GetProperty("heading").GetString() == "Finished" && root.GetProperty("nextSteps").GetArrayLength() == 3
                 && root.GetProperty("openReportFolder").GetProperty("visible").GetBoolean() && root.GetProperty("knownLimitsFold").GetProperty("label").GetString() == "+ Beta: known limits"
@@ -914,7 +963,8 @@ namespace WorldEngine.Core.Tests
             Check(root.GetProperty("state").GetString() == "finished" && root.GetProperty("sections").GetArrayLength() == 8
                 && root.GetProperty("importBlock").GetString() == string.Empty && root.GetProperty("versionLine").GetString() == "Version unknown", "json: the state and its parts");
             Check(root.GetProperty("goToTargets")[0].GetProperty("latitude").GetString() == "38.544900", "json: the quick targets");
-            Check(root.GetProperty("credits").GetArrayLength() == 8 && json.Contains("\u00a9 OpenStreetMap"), "json: the credits, their characters written as they are");
+            Check(root.GetProperty("credits").EnumerateArray().Select(item => item.GetString()).SequenceEqual(view.Credits)
+                && json.Contains("\u00a9 OpenStreetMap"), "json: all credits, their characters written as they are");
         }
 
         private static string[] StepNames(params Layer[] layers) => View(new PanelInput { Busy = true, Layers = layers }).Steps.Select(s => s.Name).ToArray();
@@ -927,9 +977,12 @@ namespace WorldEngine.Core.Tests
             {
                 "Working out the plan", "Shaping the terrain", "Filling the sea, lakes and rivers", "Painting the ground", "Building roads",
                 "Placing roundabouts", "Placing turning circles", "Laying rail and tram tracks", "Building paths", "Setting traffic lights and signs",
-                "Checking the outside connections", "Adding bike lanes, street trees and medians", "Naming the streets", "Planting trees",
+                "Checking the outside connections", "Adding bike lanes, street trees and medians", "Naming the streets", "Placing fences and hedges", "Planting trees",
                 "Placing natural resources", "Setting the climate", "Checking the lakes and rivers hold water", "Checking the built roads",
-            }), "steps: every Layer selected gives 18 steps in the order they run: " + string.Join(" / ", all));
+            }), "steps: the default Layers give 19 steps in the order they run: " + string.Join(" / ", all));
+            Check(StepNames(Layer.Fences).SequenceEqual(new[] { "Working out the plan", "Placing fences and hedges" }), "steps: fences can run alone");
+            Check(StepNames(Layer.TransitStops, Layer.Fences).SequenceEqual(new[] { "Working out the plan", "Placing fences and hedges" }),
+                "steps: a legacy Transit stops selection adds no Import step");
             Check(StepNames(Layer.Terrain).SequenceEqual(new[] { "Working out the plan", "Shaping the terrain" }), "steps: Terrain alone is two steps");
             Check(StepNames(Layer.RoadNames, Layer.Roads).SequenceEqual(new[] { "Working out the plan", "Building roads", "Naming the streets", "Checking the built roads" }),
                 "steps: Roads bring the check of built roads, in Import order whatever the selection order");
@@ -938,7 +991,7 @@ namespace WorldEngine.Core.Tests
             Check(StepNames(Layer.Trees, Layer.Water).SequenceEqual(new[] { "Working out the plan", "Filling the sea, lakes and rivers", "Planting trees", "Checking the lakes and rivers hold water" }),
                 "steps: Water brings the water check, at the end");
             Check(View(new PanelInput { Busy = true }).Steps.Select(s => s.Id).Take(3).SequenceEqual(new[] { "Planning", "Terrain", "Water" }), "steps: each step has an id");
-            Check(ImportPlan.ApplyOrder.Select(ImportSteps.Of).SequenceEqual(ImportSteps.For(PanelDefaults.Layers, recheckBuiltRoads: true).Where(s => s != ImportStep.Planning
+            Check(ImportPlan.ApplyOrder.Select(ImportSteps.Of).SequenceEqual(ImportSteps.For(PanelDefaults.AllLayers, recheckBuiltRoads: true).Where(s => s != ImportStep.Planning
                 && s != ImportStep.WaterCheck && s != ImportStep.RoadCheck)), "steps: the Layer steps follow the order the Mod applies Layers in");
             Check(View(new PanelInput()).Steps.Count == 0 && View(new PanelInput { End = ImportEnd.Finished }).StepLine.Length == 0, "steps: none while no Import runs");
             Check(Enum.GetValues(typeof(ImportStep)).Cast<ImportStep>().All(s => PanelTexts.StepName(s).All(c => c < 128)), "steps: every step name is ASCII");
@@ -1043,14 +1096,14 @@ namespace WorldEngine.Core.Tests
             Check(View(choosing).ToJson().Contains("\"estimateLine\":\"Estimated time: about 4 minutes\""), "json: the estimate");
 
             var planning = new PanelInput { Busy = true, PlaceCheck = check, Elapsed = TimeSpan.FromSeconds(40) };
-            Check(View(planning).TimeLeftLine == "Time left: working out the plan" && View(planning).MiniBar.Label == "Working out the plan, step 1 of 18",
+            Check(View(planning).TimeLeftLine == "Time left: working out the plan" && View(planning).MiniBar.Label == "Working out the plan, step 1 of 19",
                 "time left: no number while the plan is worked out");
             var times = new StepTimes();
             times.Observe(ImportStep.Planning, TimeSpan.Zero);
             times.Observe(ImportStep.Roads, TimeSpan.FromSeconds(244));
             var roads = new PanelInput { Busy = true, Step = ImportStep.Roads, Elapsed = TimeSpan.FromSeconds(244), Times = times, Work = new WorkUnits(31243, 18720, 830, 61406) };
             PanelView start = View(roads);
-            Check(start.TimeLeftLine == "About 24 minutes left" && start.MiniBar.Label == "Building roads, step 5 of 18, about 24 minutes left",
+            Check(start.TimeLeftLine == "About 24 minutes left" && start.MiniBar.Label == "Building roads, step 5 of 19, about 24 minutes left",
                 "time left: from the plan once it is made: " + start.TimeLeftLine + " / " + start.MiniBar.Label);
             roads.Elapsed = TimeSpan.FromSeconds(844);
             Check(View(roads).TimeLeftLine == "About 14 minutes left", "time left: falls as the step runs: " + View(roads).TimeLeftLine);

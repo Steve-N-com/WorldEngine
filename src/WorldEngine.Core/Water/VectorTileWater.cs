@@ -133,6 +133,11 @@ namespace WorldEngine.Core.Water
 
         /// <param name="fineFactor">Above 1, the water polygons are also filled onto a <see cref="WaterMap.Fine"/> mask this many times finer than the cells.</param>
         public VectorTileWater(MapCoordinateContext context, int zoom, int resolution, int fineFactor = 1)
+            : this(context, zoom, resolution, fineFactor, null)
+        {
+        }
+
+        internal VectorTileWater(MapCoordinateContext context, int zoom, int resolution, int fineFactor, double? rasterSizeMetres)
         {
             if (fineFactor < 1) throw new ArgumentOutOfRangeException(nameof(fineFactor));
             _fineFactor = fineFactor;
@@ -148,8 +153,9 @@ namespace WorldEngine.Core.Water
             _zoom = zoom;
             _n = resolution;
             _classes = new WaterClass[checked(resolution * resolution)];
-            _half = context.GeometryProfile.Cs2WidthMeters / 2d;
-            _cell = context.GeometryProfile.Cs2WidthMeters / resolution;
+            double size = rasterSizeMetres ?? context.GeometryProfile.Cs2WidthMeters;
+            _half = size / 2d;
+            _cell = size / resolution;
             _rows = new List<double>[resolution];
             for (int i = 0; i < resolution; i++) _rows[i] = new List<double>();
         }

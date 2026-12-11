@@ -719,7 +719,10 @@ namespace WorldEngine.Core.Import
         }
         internal static IEnumerable<RoadType> NarrowerTypes(RoadSubmission piece, RoadType current, IEnumerable<RoadType> choices) =>
             choices.Where(t => t.WidthMeters < current.WidthMeters && t.OneWay == current.OneWay && t.Highway == current.Highway
-                && (piece.Level != 0 || t.BuildsOnGround)).OrderByDescending(t => t.WidthMeters);
+                && (piece.Level != 0 || t.BuildsOnGround)
+                && (piece.Level != 0 || current.IsRoadBuilder || !current.HasAsymmetricLanes
+                    || t.ForwardLanes == current.ForwardLanes && t.BackwardLanes == current.BackwardLanes))
+                .OrderByDescending(t => t.WidthMeters);
 
         // The piece cut into consecutive parts of about RetryPartMeters, by length along the curve,
         // each long enough for the game; none when the piece is too short to cut in two.

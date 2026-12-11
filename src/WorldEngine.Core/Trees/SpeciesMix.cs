@@ -48,7 +48,7 @@ namespace WorldEngine.Core.Trees
         {
             var classes = new TreeClass[trees.Count];
             Parallel.For(0, trees.Count, new ParallelOptions { CancellationToken = token }, i =>
-                classes[i] = ClassOf(trees.Origin(i), trees.X(i), trees.Z(i), trees.Seed(i), noiseSeed, climate, mapped?.LeafAt(trees.X(i), trees.Z(i)) ?? MappedLeaf.Unknown));
+                classes[i] = ClassOf(trees.Origin(i), trees.X(i), trees.Z(i), trees.Seed(i), noiseSeed, climate, trees.LeafAt(i, mapped)));
             return classes;
         }
 
@@ -59,7 +59,7 @@ namespace WorldEngine.Core.Trees
         public static TreeClass ClassOf(TreeOrigin origin, double x, double z, uint seed, uint noiseSeed, ForestClimate climate, MappedLeaf mapped = MappedLeaf.Unknown)
         {
             if (origin == TreeOrigin.Orchard) return TreeClass.Fruit;
-            if (Unit(TreeScatter.Mix(seed ^ 0x3C6EF372u)) < climate.BushShare) return TreeClass.Bush;
+            if (origin != TreeOrigin.Mapped && Unit(TreeScatter.Mix(seed ^ 0x3C6EF372u)) < climate.BushShare) return TreeClass.Bush;
             // Where OpenStreetMap gives the wood or the trees a leaf type, that decides, park or not.
             if (mapped != MappedLeaf.Unknown)
             {

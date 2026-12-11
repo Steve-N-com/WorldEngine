@@ -4,9 +4,12 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
-using WorldEngine.Core.Import;
+using WorldEngine.Core.Geometry;
+using WorldEngine.Core.Roads;
+using WorldEngine.Core.Transport;
+using WorldEngine.Core.Transport.Topology;
 
-namespace WorldEngine.Core.Tests
+namespace WorldEngine.Core.Import
 {
     /// <summary>
     /// Ticket-118: an offline drivability check of the final road plan (what the Mod hands to the game)
@@ -33,6 +36,82 @@ namespace WorldEngine.Core.Tests
         public const double NodeReachMetres = 30d;
         /// <summary>OSM junctions this close along the OSM network may legitimately be collapsed into one planned node.</summary>
         public const double CollapseMetres = 40d;
+
+        private static readonly Regex FeatureSource = new Regex(@"^(?:road|path) (\S+)", RegexOptions.Compiled);
+
+        /// <summary>The drivability inputs from a planned place: the plan's source graph and its final pieces.</summary>
+        internal static Net FromPlan(RoadsPlan plan, ImportResult result, RoadCatalogue catalogue)
+        {
+            CanonicalTransportGraph graph = plan.SourceGraph ?? throw new Exception("no source graph");
+            return FromNetwork(plan, result, catalogue, Layer.Roads, graph, plan.SourceContext!, graph.Edges);
+        }
+
+        internal static Net FromPaths(PathsPlan paths, ImportResult result, RoadCatalogue catalogue)
+        {
+            var source = paths.SourceTruth ?? throw new InvalidOperationException("No source graph for Paths.");
+            return FromNetwork(paths.Network, result, catalogue, Layer.Paths, source.Graph, source.Context, source.Edges);
+        }
+
+        internal static Net FromSource(RoadSource sourceKind, IReadOnlyDictionary<string, int>? levels,
+            CanonicalTransportGraph graph, MapCoordinateContext context, IEnumerable<TransportGraphEdge> edges)
+        {
+            RoadPoint P(LocalCoordinate l) { Cs2HorizontalCoordinate c = context.LocalToCS2(l); return new RoadPoint(c.X, c.Z); }
+            var net = new Net { HalfSize = context.GeometryProfile.Cs2WidthMeters / 2d };
+            foreach (TransportGraphNode n in graph.Nodes) net.OsmNodes[n.StableId] = P(n.Coordinate);
+            string prefix = sourceKind == RoadSource.MapTiles ? "tiles:road:" : "osm:way:";
+            foreach (TransportGraphEdge e in edges)
+            {
+                string highway = e.Classification.StartsWith("highway:", StringComparison.Ordinal) ? e.Classification.Substring(8) : e.Classification;
+                string source = prefix + e.SourceWayId.ToString(CultureInfo.InvariantCulture);
+                int oneWay = e.Oneway == TransportOnewayDirection.Forward ? 1 : e.Oneway == TransportOnewayDirection.Reverse ? -1
+                    : e.Oneway == TransportOnewayDirection.Unspecified && highway == "motorway" ? 1 : 0;
+                var line = e.Shape.Select(s => P(s.Coordinate)).ToArray();
+                line[0] = net.OsmNodes[e.FromNodeId]; line[line.Length - 1] = net.OsmNodes[e.ToNodeId];
+                net.OsmEdges.Add(new OsmEdge
+                {
+                    Id = e.StableId, SourceId = source, From = e.FromNodeId, To = e.ToNodeId, Line = line, OneWay = oneWay, Highway = highway,
+                    Level = levels != null && levels.TryGetValue(source, out int level) ? level : 0, Name = RoadNamesReport.StreetName(e.PrimaryName, e.Reference)
+                });
+            }
+            return net;
+        }
+
+        private static Net FromNetwork(RoadsPlan plan, ImportResult result, RoadCatalogue catalogue, Layer layer,
+            CanonicalTransportGraph graph, MapCoordinateContext context, IEnumerable<TransportGraphEdge> edges)
+        {
+            Net net = FromSource(plan.Source, plan.SourceLevels, graph, context, edges);
+            var types = catalogue.Types.GroupBy(t => t.PrefabId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            TerrainPlan? terrain = result.Plan.Terrain;
+            foreach (RoadSubmission s in plan.Submissions)
+            {
+                const int steps = 16;
+                var line = new RoadPoint[steps + 1];
+                var heights = new double[steps + 1];
+                for (int i = 0; i <= steps; i++)
+                {
+                    double t = i / (double)steps, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+                    line[i] = new RoadPoint(a * s.Start.X + b * s.Control1.X + c * s.Control2.X + d * s.End.X, a * s.Start.Z + b * s.Control1.Z + c * s.Control2.Z + d * s.End.Z);
+                    heights[i] = s.Level != 0 ? s.HeightAt(t) : (terrain?.HeightAt(line[i].X, line[i].Z) ?? 0) + s.StartElevationMetres + (s.EndElevationMetres - s.StartElevationMetres) * t;
+                }
+                net.Pieces.Add(new Piece
+                {
+                    SourceId = s.SourceId, Name = s.Name, Start = s.StartEndpoint, End = s.EndEndpoint, Line = line, Heights = heights,
+                    OneWay = types.TryGetValue(s.PrefabId, out RoadType? type) && type.OneWay, Level = s.Level, Prefab = s.PrefabId, PieceId = s.PieceId
+                });
+            }
+            foreach (ReportEntry e in result.Report.Layers.Single(l => l.Layer == layer).Entries)
+            {
+                Match m = FeatureSource.Match(e.Feature);
+                if (!m.Success) continue;
+                net.Reasons[m.Groups[1].Value] = net.Reasons.TryGetValue(m.Groups[1].Value, out var old) ? (old.Outcome, old.Reason + "; " + e.Reason) : (e.Outcome, e.Reason);
+            }
+            // Ends on the map border (outside connections) are not dead ends either.
+            var border = new HashSet<string>(plan.OutsideConnections.Select(c => c.Endpoint), StringComparer.Ordinal);
+            var edgeEnds = new HashSet<string>(plan.MapEdgeEnds.Select(e => e.Endpoint), StringComparer.Ordinal);
+            Func<string, bool> baseRule = net.MapEdge;
+            net.MapEdge = id => baseRule(id) || edgeEnds.Contains(id) || border.Contains(id);
+            return net;
+        }
 
         internal sealed class OsmEdge
         {
@@ -63,6 +142,7 @@ namespace WorldEngine.Core.Tests
             public bool OneWay;
             public int Level;
             public string Prefab = "";
+            public string PieceId = "";
         }
 
         internal sealed class Net
@@ -94,7 +174,7 @@ namespace WorldEngine.Core.Tests
             public List<Incident> Incidents = new List<Incident>();
             public int OsmEdges, OsmJunctions, Anchors;
             public long OdOsm, OdPlanKept, OdPlanSpurious;
-            public long HighwayOdLost;
+            public long HighwayOdLost, HighwayOdOsm;
             public Dictionary<string, long> OdLostByCause = new Dictionary<string, long>(StringComparer.Ordinal);
             /// <summary>Plan-only pairs that linking the OSM nodes of one cause's unexpected joins also creates.</summary>
             public Dictionary<string, long> OdSpuriousByCause = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -168,7 +248,7 @@ namespace WorldEngine.Core.Tests
 
         private static readonly Regex Mention = new Regex(@"(osm:way:\d+|tiles:road:\d+)", RegexOptions.Compiled);
 
-        public static Result Analyze(Net net, bool attributeOds = true, bool attributeJoins = true)
+        public static Result Analyze(Net net, bool attributeOds = true, bool attributeJoins = true, string? routeTrace = null)
         {
             var result = new Result { OsmEdges = net.OsmEdges.Count };
             var grid = new Grid(25d);
@@ -277,7 +357,7 @@ namespace WorldEngine.Core.Tests
             foreach (OsmEdge e in lost)
                 result.Incidents.Add(new Incident
                 {
-                    Kind = LostEdge, Cause = LossCause(net, new[] { e.SourceId }), At = e.Line[e.Line.Length / 2],
+                    Kind = LostEdge, Key = e.Id, Cause = LossCause(net, new[] { e.SourceId }), At = e.Line[e.Line.Length / 2],
                     Text = e.SourceId + " " + e.Highway + (e.Name.Length != 0 ? " " + e.Name : "") + " " + Length(e.Line).ToString("0", CultureInfo.InvariantCulture) + " m" + (wholly.Contains(e) ? "" : " (in part)")
                 });
 
@@ -371,7 +451,7 @@ namespace WorldEngine.Core.Tests
 
             // (c) crossings with no shared node and too little height between them.
             var seen = new HashSet<(int, int)>();
-            var sourcesAt = net.OsmEdges.GroupBy(e => e.SourceId).ToDictionary(gr => gr.Key, gr => gr.SelectMany(e => new[] { e.From, e.To }).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
+            var sourcesAt = net.OsmEdges.GroupBy(e => e.SourceId).ToDictionary(gr => gr.Key, gr => new HashSet<string>(gr.SelectMany(e => new[] { e.From, e.To }), StringComparer.Ordinal), StringComparer.Ordinal);
             var levelOf = net.OsmEdges.GroupBy(e => e.SourceId).ToDictionary(gr => gr.Key, gr => gr.Max(e => Math.Abs(e.Level)) == 0 ? 0 : gr.First(e => e.Level != 0).Level, StringComparer.Ordinal);
             for (int i = 0; i < net.Pieces.Count; i++)
             {
@@ -510,15 +590,15 @@ namespace WorldEngine.Core.Tests
                 if (best != null) planAnchor[a] = best;
             }
             var planReach = Reach(planGraph, planAnchor);
-            var highwayAnchors = anchors.Where(a => osmAt[a].Any(e => e.Highway == "motorway" || e.Highway == "motorway_link"
-                || (e.Highway == "trunk" || e.Highway == "trunk_link") && e.OneWay != 0)).ToHashSet(StringComparer.Ordinal);
-            string? routeTrace = Environment.GetEnvironmentVariable("WORLDENGINE_ROUTE_TRACE");
+            var highwayAnchors = new HashSet<string>(anchors.Where(a => osmAt[a].Any(e => e.Highway == "motorway" || e.Highway == "motorway_link"
+                || (e.Highway == "trunk" || e.Highway == "trunk_link") && e.OneWay != 0)), StringComparer.Ordinal);
+
             if (!string.IsNullOrEmpty(routeTrace))
             {
                 using var writer = new System.IO.StreamWriter(routeTrace);
                 foreach (var a in anchors)
                 {
-                    writer.WriteLine($"anchor\t{a}\t{planAnchor.GetValueOrDefault(a)}\t{(highwayAnchors.Contains(a) ? 1 : 0)}\t{net.OsmNodes[a]}");
+                    writer.WriteLine($"anchor\t{a}\t{(planAnchor.TryGetValue(a, out var anchor) ? anchor : null)}\t{(highwayAnchors.Contains(a) ? 1 : 0)}\t{net.OsmNodes[a]}");
                     foreach (var b in osmReach[a])
                         if (!planReach.TryGetValue(a, out var reachable) || !reachable.Contains(b)) writer.WriteLine($"lost\t{a}\t{b}");
                 }
@@ -535,6 +615,7 @@ namespace WorldEngine.Core.Tests
                 var pp = planReach.TryGetValue(a, out var r) ? r : new HashSet<string>();
                 int kept = po.Count(b => pp.Contains(b)), reachedBy = anchors.Count(b => osmReach[b].Contains(a) && planReach.TryGetValue(b, out var rb) && rb.Contains(a));
                 result.OdPlanKept += kept;
+                result.HighwayOdOsm += highwayAnchors.Contains(a) ? po.Count : po.Count(highwayAnchors.Contains);
                 result.HighwayOdLost += highwayAnchors.Contains(a) ? po.Count - kept : po.Count(b => highwayAnchors.Contains(b) && !pp.Contains(b));
                 result.OdPlanSpurious += pp.Count(b => !po.Contains(b));
                 int lostHere = po.Count - kept + anchors.Count(b => osmReach[b].Contains(a)) - reachedBy;

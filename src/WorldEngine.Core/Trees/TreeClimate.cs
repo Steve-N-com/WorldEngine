@@ -16,7 +16,9 @@ namespace WorldEngine.Core.Trees
         TemperateOceanic,
         TemperateContinental,
         BorealAlpine,
-        Polar
+        Polar,
+        /// <summary>Cold dry interior: pine and juniper woodland, sagebrush steppe (the Colorado Plateau, the Great Basin, the Anatolian and Central Asian plateaus).</summary>
+        ColdSteppe
     }
 
     /// <summary>
@@ -34,7 +36,7 @@ namespace WorldEngine.Core.Trees
     {
         /// <summary>Columns of <see cref="Genera"/> and the per-group rows below, in <see cref="ClimateGroup"/> order.</summary>
         private static readonly string[] GroupNames =
-            { "tropical", "arid", "Mediterranean", "temperate oceanic", "temperate continental", "boreal or alpine", "polar" };
+            { "tropical", "arid", "Mediterranean", "temperate oceanic", "temperate continental", "boreal or alpine", "polar", "cold dry interior" };
 
         /// <summary>
         /// Genus weights per group: Tropical, Arid, Mediterranean, Oceanic, Continental, Boreal/alpine, Polar.
@@ -42,46 +44,46 @@ namespace WorldEngine.Core.Trees
         /// </summary>
         private static readonly Dictionary<TreeGenus, double[]> Genera = new Dictionary<TreeGenus, double[]>
         {
-            //                                 Trop  Arid  Med   Ocean Cont  Boreal Polar
-            [TreeGenus.Oak] = new[]          { 1.0,  1.5,  3.0,  2.0,  1.5,  0.1,  0.02 },
-            [TreeGenus.Birch] = new[]        { 0.1,  0.05, 0.05, 1.0,  1.2,  3.0,  3.0 },
-            [TreeGenus.Alder] = new[]        { 0.4,  0.2,  0.5,  1.0,  0.6,  0.8,  1.0 },
-            [TreeGenus.Chestnut] = new[]     { 0.8,  0.2,  0.6,  1.0,  0.6,  0.05, 0.02 },
-            [TreeGenus.Poplar] = new[]       { 0.8,  0.8,  0.6,  1.0,  1.0,  0.8,  0.1 },
-            [TreeGenus.Hickory] = new[]      { 0.6,  0.2,  0.1,  0.3,  1.0,  0.05, 0.02 },
-            [TreeGenus.Linden] = new[]       { 1.0,  0.2,  0.2,  0.8,  1.5,  0.2,  0.02 },
-            [TreeGenus.Plane] = new[]        { 1.2,  0.3,  0.8,  0.6,  0.3,  0.05, 0.02 },
-            [TreeGenus.Spruce] = new[]       { 0.05, 0.1,  0.05, 0.6,  1.5,  3.0,  1.0 },
-            [TreeGenus.Pine] = new[]         { 1.0,  1.5,  1.5,  1.0,  1.0,  1.5,  0.5 },
-            [TreeGenus.FlowerBush] = new[]   { 1.5,  0.5,  1.0,  1.0,  1.0,  0.6,  0.5 },
-            [TreeGenus.Bush] = new[]         { 1.5,  1.0,  1.0,  1.0,  1.0,  1.0,  1.0 },
+            //                                 Trop  Arid  Med   Ocean Cont  Boreal Polar Steppe (pine leads; cypress and stone pine stand in for juniper and pinyon)
+            [TreeGenus.Oak] = new[]          { 1.0,  1.5,  3.0,  2.0,  1.5,  0.1,  0.02,  1.0 },
+            [TreeGenus.Birch] = new[]        { 0.1,  0.05, 0.05, 1.0,  1.2,  3.0,  3.0,  0.1 },
+            [TreeGenus.Alder] = new[]        { 0.4,  0.2,  0.5,  1.0,  0.6,  0.8,  1.0,  0.2 },
+            [TreeGenus.Chestnut] = new[]     { 0.8,  0.2,  0.6,  1.0,  0.6,  0.05, 0.02,  0.02 },
+            [TreeGenus.Poplar] = new[]       { 0.8,  0.8,  0.6,  1.0,  1.0,  0.8,  0.1,  1.0 },
+            [TreeGenus.Hickory] = new[]      { 0.6,  0.2,  0.1,  0.3,  1.0,  0.05, 0.02,  0.02 },
+            [TreeGenus.Linden] = new[]       { 1.0,  0.2,  0.2,  0.8,  1.5,  0.2,  0.02,  0.02 },
+            [TreeGenus.Plane] = new[]        { 1.2,  0.3,  0.8,  0.6,  0.3,  0.05, 0.02,  0.05 },
+            [TreeGenus.Spruce] = new[]       { 0.05, 0.1,  0.05, 0.6,  1.5,  3.0,  1.0,  0.3 },
+            [TreeGenus.Pine] = new[]         { 1.0,  1.5,  1.5,  1.0,  1.0,  1.5,  0.5,  4.0 },
+            [TreeGenus.FlowerBush] = new[]   { 1.5,  0.5,  1.0,  1.0,  1.0,  0.6,  0.5,  0.5 },
+            [TreeGenus.Bush] = new[]         { 1.5,  1.0,  1.0,  1.0,  1.0,  1.0,  1.0,  1.5 },
             // The plants of the game's update of 2 December 2026. Weights from where each grows (an assumption written
             // down here, not data): without a row a species weighs 1 everywhere, and saguaros stood in Innsbruck's forest.
             // Lowered the same day for Mediterranean climates: Davis filled with cypress, stone pine, olive and agave, and the
             // owner judged the trees do not fit it. They are accents there now, and stronger only in their own region.
-            [TreeGenus.Palm] = new[]         { 3.0,  1.0,  0.8,  0.02, 0.01, 0.01, 0.01 },
-            [TreeGenus.Cactus] = new[]       { 0.05, 3.0,  0.03, 0.01, 0.01, 0.01, 0.01 },
-            [TreeGenus.Succulent] = new[]    { 0.5,  2.5,  0.08, 0.02, 0.01, 0.01, 0.01 },
-            [TreeGenus.Bamboo] = new[]       { 2.0,  0.02, 0.03, 0.1,  0.05, 0.01, 0.01 },
-            [TreeGenus.Eucalyptus] = new[]   { 1.5,  1.0,  0.4,  0.1,  0.02, 0.01, 0.01 },
-            [TreeGenus.Fig] = new[]          { 2.0,  0.3,  0.5,  0.1,  0.02, 0.01, 0.01 },
-            [TreeGenus.CabbageTree] = new[]  { 1.0,  0.1,  0.05, 0.1,  0.02, 0.01, 0.01 },
-            [TreeGenus.Olive] = new[]        { 0.1,  0.6,  1.5,  0.1,  0.02, 0.01, 0.01 },
+            [TreeGenus.Palm] = new[]         { 3.0,  1.0,  0.8,  0.02, 0.01, 0.01, 0.01,  0.01 },
+            [TreeGenus.Cactus] = new[]       { 0.05, 3.0,  0.03, 0.01, 0.01, 0.01, 0.01,  0.05 },
+            [TreeGenus.Succulent] = new[]    { 0.5,  2.5,  0.08, 0.02, 0.01, 0.01, 0.01,  0.1 },
+            [TreeGenus.Bamboo] = new[]       { 2.0,  0.02, 0.03, 0.1,  0.05, 0.01, 0.01,  0.01 },
+            [TreeGenus.Eucalyptus] = new[]   { 1.5,  1.0,  0.4,  0.1,  0.02, 0.01, 0.01,  0.01 },
+            [TreeGenus.Fig] = new[]          { 2.0,  0.3,  0.5,  0.1,  0.02, 0.01, 0.01,  0.01 },
+            [TreeGenus.CabbageTree] = new[]  { 1.0,  0.1,  0.05, 0.1,  0.02, 0.01, 0.01,  0.01 },
+            [TreeGenus.Olive] = new[]        { 0.1,  0.6,  1.5,  0.1,  0.02, 0.01, 0.01,  0.02 },
             // (Cherry blossom: next to nothing by climate. In stands it made pink patches across Davis; it is planted where the map names a cherry.)
-            [TreeGenus.Cherry] = new[]       { 0.01, 0.01, 0.02, 0.04, 0.04, 0.02, 0.01 },
-            [TreeGenus.Cypress] = new[]      { 0.2,  0.6,  1.0,  0.2,  0.05, 0.02, 0.01 },
-            [TreeGenus.StonePine] = new[]    { 0.2,  0.8,  1.0,  0.2,  0.05, 0.01, 0.01 },
-            [TreeGenus.Maple] = new[]        { 0.05, 0.05, 0.4,  1.5,  1.5,  0.5,  0.02 },
+            [TreeGenus.Cherry] = new[]       { 0.01, 0.01, 0.02, 0.04, 0.04, 0.02, 0.01,  0.01 },
+            [TreeGenus.Cypress] = new[]      { 0.2,  0.6,  1.0,  0.2,  0.05, 0.02, 0.01,  0.8 },
+            [TreeGenus.StonePine] = new[]    { 0.2,  0.8,  1.0,  0.2,  0.05, 0.01, 0.01,  0.8 },
+            [TreeGenus.Maple] = new[]        { 0.05, 0.05, 0.4,  1.5,  1.5,  0.5,  0.02,  0.1 },
         };
 
         /// <summary>Odds multiplier on <see cref="ForestClimate.ConiferLean"/> per group.</summary>
-        private static readonly double[] ConiferOddsByGroup = { 0.3, 1.2, 0.9, 0.8, 1.3, 2.5, 1.5 };
+        private static readonly double[] ConiferOddsByGroup = { 0.3, 1.2, 0.9, 0.8, 1.3, 2.5, 1.5, 2.5 };
 
         /// <summary>Share of tree-cover and park trees that are bushes, per group (2.5% in temperate forest).</summary>
-        private static readonly double[] BushShareByGroup = { 0.04, 0.30, 0.08, 0.025, 0.025, 0.04, 0.30 };
+        private static readonly double[] BushShareByGroup = { 0.04, 0.30, 0.08, 0.025, 0.025, 0.04, 0.30, 0.30 };
 
         /// <summary>Share of ESA WorldCover tree-cover spots kept, per group: dry places keep half, so marginal cover does not become forest.</summary>
-        private static readonly double[] TreeCoverKeepByGroup = { 1, 0.5, 1, 1, 1, 1, 1 };
+        private static readonly double[] TreeCoverKeepByGroup = { 1, 0.5, 1, 1, 1, 1, 1, 0.5 };
 
         /// <summary>A species made for the place's region weighs this much more.</summary>
         public const double OwnRegionFactor = 2.0;
@@ -113,14 +115,32 @@ namespace WorldEngine.Core.Trees
         /// <summary>Odds multiplier on the conifer lean in the tropics when <see cref="Tuned"/>.</summary>
         public const double TunedTropicalConiferOdds = 0.02;
 
-        private TreeClimate(int code, TreeRegion region, string source, double latitudeDegrees = double.NaN)
+        private readonly double _latitude, _longitude;
+
+        /// <summary>Cacti grow wild only in the Americas; with no place known, the region says.</summary>
+        private bool Americas => double.IsNaN(_longitude) ? Region == TreeRegion.NorthAmerica : _longitude >= -170d && _longitude <= -30d;
+
+        /// <summary>Australia, where eucalyptus is the tree.</summary>
+        private bool Australia => _latitude >= -45d && _latitude <= -9d && _longitude >= 110d && _longitude <= 156d;
+
+        private TreeClimate(int code, TreeRegion region, string source, double latitudeDegrees = double.NaN, double longitudeDegrees = double.NaN,
+            ClimateGroup dryGroup = ClimateGroup.ColdSteppe, double dryShare = 0d, bool mildDryCoast = false)
         {
             Code = Math.Max(0, code);
             Region = region;
             Source = source;
-            _blend = BlendOf(code);
+            _latitude = latitudeDegrees; _longitude = longitudeDegrees;
+            MildDryCoast = mildDryCoast;
+            _blend = mildDryCoast ? new[] { (ClimateGroup.Mediterranean, 1d) } : BlendOf(code);
             if (Tuned && _blend.Length == 1 && _blend[0].Group == ClimateGroup.Polar && Math.Abs(latitudeDegrees) < AlpineTundraLatitude)
                 _blend = new[] { (ClimateGroup.BorealAlpine, 1d) };
+            if (dryShare > 0d)
+            {
+                // A zone that is nearly as dry as steppe (or a steppe with mild winters): that share of it is the dry group.
+                var mixed = _blend.Where(b => b.Group != dryGroup).Select(b => (b.Group, b.Share * (1d - dryShare))).Where(b => b.Item2 > 0.001).ToList();
+                mixed.Add((dryGroup, 1d - mixed.Sum(b => b.Item2)));
+                _blend = mixed.OrderByDescending(b => b.Item2).ToArray();
+            }
             Group = _blend[0].Group;
             ConiferOdds = Tuned ? _blend.Sum(b => b.Share * (b.Group == ClimateGroup.Tropical ? TunedTropicalConiferOdds : ConiferOddsByGroup[(int)b.Group])) : Mix(ConiferOddsByGroup);
             BushShare = Mix(BushShareByGroup);
@@ -132,6 +152,11 @@ namespace WorldEngine.Core.Trees
 
         /// <summary>The main climate group.</summary>
         public ClimateGroup Group { get; }
+
+        /// <summary>Steppe near the coast and Mediterranean climate, with mild winters and rainfall near the dry limit.</summary>
+        public bool MildDryCoast { get; }
+
+        internal bool HasAridBlend => _blend.Any(part => part.Group == ClimateGroup.Arid);
 
         public TreeRegion Region { get; }
 
@@ -157,6 +182,19 @@ namespace WorldEngine.Core.Trees
             else w = 1d;
             if (species.Region != TreeRegion.Other && Region != TreeRegion.Other)
                 w *= species.Region == Region ? OwnRegionFactor : OtherRegionFactor;
+            // Where a plant family grows wild (the sweep of 2026-12-05: Cairo and Dubai got 20% cactus, Sydney oak, maple and spruce).
+            if (!Americas)
+            {
+                if (species.Genus == TreeGenus.Cactus) w *= 0.03;
+                else if (species.Genus == TreeGenus.Succulent) w *= 0.4;
+                else if (species.Genus == TreeGenus.Palm && Group == ClimateGroup.Arid) w *= 2.5;
+            }
+            if (Australia)
+            {
+                if (species.Genus == TreeGenus.Eucalyptus) w = Math.Max(w, 1d) * 6d;
+                else if (species.Genus != TreeGenus.Palm && species.Genus != TreeGenus.Fig && species.Genus != TreeGenus.CabbageTree
+                    && species.Genus != TreeGenus.Bush && species.Genus != TreeGenus.FlowerBush) w *= 0.15;
+            }
             return Math.Max(w, 0.01);
         }
 
@@ -196,11 +234,119 @@ namespace WorldEngine.Core.Trees
             int best = 0;
             for (int code = 1; code <= KoppenGeiger.MaxCode; code++)
                 if (counts[code] > counts[best] || (counts[code] == counts[best] && counts[code] > 0 && nearest[code] < nearest[best])) best = code;
-            if (best > 0) return new TreeClimate(best, region, "Beck et al. 2023 Köppen-Geiger map, 1991-2020", centre.LatitudeDegrees);
+            if (best > 0) return new TreeClimate(best, region, "Beck et al. 2023 Köppen-Geiger map, 1991-2020", centre.LatitudeDegrees, centre.LongitudeDegrees);
 
             int coast = NearestLand(centre.LatitudeDegrees, centre.LongitudeDegrees);
-            if (coast > 0) return new TreeClimate(coast, region, "Beck et al. 2023 Köppen-Geiger map, nearest land to the map");
-            return new TreeClimate(-(int)FromLatitude(centre.LatitudeDegrees) - 1, region, "latitude alone: no land within one degree");
+            if (coast > 0) return new TreeClimate(coast, region, "Beck et al. 2023 Köppen-Geiger map, nearest land to the map", centre.LatitudeDegrees, centre.LongitudeDegrees);
+            return new TreeClimate(-(int)FromLatitude(centre.LatitudeDegrees) - 1, region, "latitude alone: no land within one degree", centre.LatitudeDegrees, centre.LongitudeDegrees);
+        }
+
+        /// <summary>Rain over Köppen's own dry-climate limit: at or under this a cold zone counts wholly as cold dry interior.</summary>
+        public const double DryRatio = 1.3;
+
+        /// <summary>From this ratio up the zone is taken as the climate map gives it.</summary>
+        public const double MoistRatio = 1.6;
+
+        /// <summary>
+        /// The same climate, corrected by the place's own rain and warmth. The climate map files cool highlands of dry
+        /// country under the cold classes: Tusayan, Arizona is Dsa and the Wasatch Plateau Dfb on it, both with about
+        /// 330 mm of rain a year, and both got linden, hickory and spruce forest (the owner, 2026-12-05). Köppen's own
+        /// limit for a dry climate is 20 times the mean yearly temperature, plus 280 mm when 70% of the rain falls in
+        /// the warm half of the year, 0 when 70% falls in the cold half and 140 otherwise. A temperate continental or
+        /// boreal zone whose rain is at most <see cref="DryRatio"/> times that limit becomes the cold dry interior,
+        /// fading out at <see cref="MoistRatio"/>. A Mediterranean zone clearly under the limit takes a dry share too; a steppe with
+        /// mild winters becomes Mediterranean with the dry interior. Mild coastal steppe close to the dry limit gets
+        /// the same Mediterranean and arid blend as Los Angeles. Oceanic, tropical and hot desert zones are left alone.
+        /// </summary>
+        public TreeClimate WithRain(IReadOnlyList<double> monthlyTemperatureCelsius, IReadOnlyList<double> monthlyPrecipitationMillimetres, double latitudeDegrees, double longitudeDegrees = double.NaN)
+        {
+            if (double.IsNaN(longitudeDegrees)) longitudeDegrees = _longitude;
+            if (monthlyTemperatureCelsius == null || monthlyPrecipitationMillimetres == null || monthlyTemperatureCelsius.Count != 12 || monthlyPrecipitationMillimetres.Count != 12 || Code <= 0) return this;
+            TreeClimate here = double.IsNaN(_longitude) && !double.IsNaN(longitudeDegrees) ? new TreeClimate(Code, Region, Source, latitudeDegrees, longitudeDegrees) : this; // the place, for where plant families grow
+            double ratio = DryLimitRatio(monthlyTemperatureCelsius, monthlyPrecipitationMillimetres, latitudeDegrees), coldest = monthlyTemperatureCelsius.Min(), rain = monthlyPrecipitationMillimetres.Sum();
+            bool mildWinter = coldest >= MildWinterCelsius;
+            string measured = rain.ToString("0", CultureInfo.InvariantCulture) + " mm of rain a year is " + ratio.ToString("0.00", CultureInfo.InvariantCulture) + " times the limit of a dry climate";
+            ClimateGroup main = _blend[0].Group;
+            if ((Code == 6 || Code == 7) && mildWinter && ratio >= CoastalSteppeDryMargin && ratio <= MediterraneanDryRatio
+                && NearMediterraneanCoast(latitudeDegrees, longitudeDegrees))
+                return new TreeClimate(Code, Region, Source + "; " + measured + ", so mild coastal steppe near a Mediterranean zone",
+                    latitudeDegrees, longitudeDegrees, ClimateGroup.Arid, MediterraneanAridShare, mildDryCoast: true);
+            if (Code == 5 || Code == 7)
+            {
+                // A steppe with mild winters is dry Mediterranean country (Madrid, Zaragoza, Santiago de Chile), not the cold interior.
+                if (!mildWinter) return here;
+                return new TreeClimate(Code, Region, Source + "; coldest month " + coldest.ToString("0", CultureInfo.InvariantCulture) + " °C, so a mild-winter steppe: Mediterranean with the dry interior",
+                    latitudeDegrees, longitudeDegrees, ClimateGroup.Mediterranean, WarmSteppeMediterraneanShare);
+            }
+            if (double.IsInfinity(ratio)) return here;
+            if (_blend.Any(b => b.Group == ClimateGroup.TemperateContinental || b.Group == ClimateGroup.BorealAlpine))
+            {
+                double share = Math.Max(0d, Math.Min(1d, (MoistRatio - ratio) / (MoistRatio - DryRatio)));
+                if (share <= 0.001) return here;
+                return new TreeClimate(Code, Region, Source + "; " + measured + ", so " + (share * 100).ToString("0", CultureInfo.InvariantCulture) + "% cold dry interior", latitudeDegrees, longitudeDegrees, ClimateGroup.ColdSteppe, share);
+            }
+            if (main == ClimateGroup.Mediterranean)
+            {
+                // Only a Mediterranean place clearly under the dry limit (the owner, 2026-12-05): Los Angeles and Ankara, not Davis, Monaco or Athens.
+                double share = Math.Max(0d, Math.Min(1d, (MediterraneanMoistRatio - ratio) / (MediterraneanMoistRatio - MediterraneanDryRatio)));
+                if (share <= 0.001) return here;
+                ClimateGroup dry = mildWinter ? ClimateGroup.Arid : ClimateGroup.ColdSteppe;
+                if (mildWinter) share *= MediterraneanAridShare;
+                return new TreeClimate(Code, Region, Source + "; " + measured + ", so " + (share * 100).ToString("0", CultureInfo.InvariantCulture) + "% " + GroupNames[(int)dry], latitudeDegrees, longitudeDegrees, dry, share);
+            }
+            return here;
+        }
+
+        // A fifth below the dry limit counts as clearly dry. The radius reaches inland across
+        // coastal Southern California while keeping inland deserts and steppe on their own rules.
+        private const double CoastalSteppeDryMargin = 0.8;
+        private const double CoastalNeighbourhoodKm = 80d;
+
+        private static bool NearMediterraneanCoast(double latitude, double longitude)
+        {
+            if (double.IsNaN(longitude) || Math.Abs(latitude) > 85d) return false;
+            const double step = 0.1; // The resolution of the climate map.
+            const double latitudeKm = 111.2 * step;
+            double longitudeKm = latitudeKm * Math.Cos(latitude * Math.PI / 180d);
+            int rows = (int)(CoastalNeighbourhoodKm / latitudeKm), columns = (int)(CoastalNeighbourhoodKm / longitudeKm);
+            bool coast = false, mediterranean = false;
+            for (int north = -rows; north <= rows; north++)
+                for (int east = -columns; east <= columns; east++)
+                {
+                    double dy = north * latitudeKm, dx = east * longitudeKm;
+                    if (dx * dx + dy * dy > CoastalNeighbourhoodKm * CoastalNeighbourhoodKm) continue;
+                    int code = KoppenGeiger.CodeAt(latitude + north * step, longitude + east * step);
+                    coast |= code == 0;
+                    mediterranean |= code >= 8 && code <= 10;
+                    if (coast && mediterranean) return true;
+                }
+            return false;
+        }
+
+        /// <summary>A coldest month at least this warm is a mild winter.</summary>
+        public const double MildWinterCelsius = 2d; // Madrid's coldest month is 4 °C, Tusayan's 0, Ankara's and Denver's -2
+
+        /// <summary>Share of Mediterranean in a mild-winter steppe.</summary>
+        public const double WarmSteppeMediterraneanShare = 0.6;
+
+        /// <summary>Rain over the dry limit at or under which a Mediterranean place takes its full dry share; none from <see cref="MediterraneanMoistRatio"/>.</summary>
+        public const double MediterraneanDryRatio = 1.0;
+        public const double MediterraneanMoistRatio = 1.3;
+
+        /// <summary>The most of a mild-winter Mediterranean place that becomes arid.</summary>
+        public const double MediterraneanAridShare = 0.5;
+
+        /// <summary>
+        /// Yearly rain over Köppen's limit for a dry climate: 20 times the mean yearly temperature, plus 280 mm when 70% of the
+        /// rain falls in the warm half of the year, 0 when 70% falls in the cold half, 140 otherwise. Infinity where the limit is not above 0.
+        /// </summary>
+        public static double DryLimitRatio(IReadOnlyList<double> monthlyTemperatureCelsius, IReadOnlyList<double> monthlyPrecipitationMillimetres, double latitudeDegrees)
+        {
+            double warmth = monthlyTemperatureCelsius.Average(), rain = monthlyPrecipitationMillimetres.Sum(), warmHalf = 0;
+            for (int m = 0; m < 12; m++)
+                if ((m >= 3 && m <= 8) == (latitudeDegrees >= 0)) warmHalf += monthlyPrecipitationMillimetres[m];
+            double limit = 20d * warmth + (rain > 0 && warmHalf >= 0.7 * rain ? 280d : rain > 0 && warmHalf <= 0.3 * rain ? 0d : 140d);
+            return limit <= 0d || rain <= 0d ? double.PositiveInfinity : rain / limit;
         }
 
         /// <summary>A climate for a given Köppen-Geiger code and region (tests and fallbacks).</summary>
@@ -230,7 +376,8 @@ namespace WorldEngine.Core.Trees
             switch (code)
             {
                 case 1: case 2: case 3: return One(ClimateGroup.Tropical);
-                case 4: case 5: case 6: case 7: return One(ClimateGroup.Arid);
+                case 4: case 6: return One(ClimateGroup.Arid);
+                case 5: case 7: return One(ClimateGroup.ColdSteppe); // BWk, BSk: no saguaros on the Colorado Plateau
                 case 8: return One(ClimateGroup.Mediterranean);
                 case 9: case 10: return Two(ClimateGroup.Mediterranean, ClimateGroup.TemperateOceanic, 0.6);
                 case 11: return Two(ClimateGroup.TemperateContinental, ClimateGroup.Tropical, 0.5);

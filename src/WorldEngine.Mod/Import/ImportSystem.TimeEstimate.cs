@@ -52,7 +52,7 @@ namespace WorldEngine.Mod.Import
         {
             WorkUnits work = WorkUnits.FromPlan(plan);
             _panel.Work = work;
-            _estimateFromPlan = elapsed.TotalSeconds + TimeEstimate.Seconds(ImportSteps.For(_request!.Layers, _recheckBuiltRoads).Where(s => s != ImportStep.Planning), work, _panel.Rates);
+            _estimateFromPlan = elapsed.TotalSeconds + TimeEstimate.Seconds(ImportSteps.For(_request!.Layers, _recheckBuiltRoads, ParkingRequested).Where(s => s != ImportStep.Planning), work, _panel.Rates);
             ImportLog.Write("Time estimate from the plan (" + work.RoadPieces + " road, " + work.PathPieces + " path, " + work.TrackPieces + " track pieces, "
                 + work.Trees + " trees): " + Seconds(_estimateFromPlan) + " in all");
         }
@@ -69,7 +69,7 @@ namespace WorldEngine.Mod.Import
                 + ", from the plan " + Seconds(_estimateFromPlan) + "; steps " + string.Join(", ", _panel.Times.Finished.Select(s => s.Key + " "
                 + s.Value.ToString("0.0", CultureInfo.InvariantCulture) + " s")));
             IReadOnlyDictionary<ImportStep, double> learnable = TimeEstimate.Learnable(_panel.Times.Finished,
-                ImportSteps.For(_request!.Layers, _recheckBuiltRoads), _problems, _panel.RoadCheck);
+                ImportSteps.For(_request!.Layers, _recheckBuiltRoads, ParkingRequested), _problems, _panel.RoadCheck);
             _panel.Rates = _panel.Rates.Learn(learnable, _panel.Work);
             try
             {

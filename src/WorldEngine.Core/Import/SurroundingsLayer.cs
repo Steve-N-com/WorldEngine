@@ -1,13 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using WorldEngine.Core.Geometry;
+using WorldEngine.Core.Providers.Bathymetry;
 using WorldEngine.Core.Providers.Copernicus;
+using WorldEngine.Core.Providers.Core;
 using WorldEngine.Core.Providers.USGS;
 using WorldEngine.Core.Terrain;
+using WorldEngine.Core.Water;
 
 namespace WorldEngine.Core.Import
 {
@@ -22,6 +26,7 @@ namespace WorldEngine.Core.Import
         private const string Feature = SurroundingsPlan.ReportFeature;
         public const string SourceName ="Copernicus GLO-90";
         private const int RepairRadius = 4;
+        private const string SeaFloorFeature = SurroundingsPlan.SeaFloorReportFeature;
 
         /// <summary>Copernicus has no height over open sea, also inside a tile it publishes: such samples are sea level.</summary>
         private const float SeaLevelMetres = 0f;
@@ -39,7 +44,7 @@ namespace WorldEngine.Core.Import
         /// Returns the surroundings heights at the playable grid's resolution, or null with a
         /// report entry saying why. Never throws except on cancellation.
         /// </summary>
-        public static async Task<TerrainGrid?> PlanAsync(ImportRequest request, TerrainGrid playable, ISourceData source, IProgress<string>? progress, List<ReportEntry> report, CancellationToken token)
+        public static async Task<TerrainGrid?> PlanAsync(ImportRequest request, TerrainGrid playable, bool coastal, ISourceData source, IProgress<string>? progress, List<ReportEntry> report, CancellationToken token)
         {
             if (request.SurroundingsSizeMetres == 0d) return null;
             if (request.SurroundingsSizeMetres <= request.MapSizeMetres)
@@ -49,10 +54,16 @@ namespace WorldEngine.Core.Import
             }
             try
             {
-                TerrainGrid world = await SampleAsync(request, playable.Width, source, progress, token).ConfigureAwait(false);
+                MapCoordinateContext context = MapCoordinateContext.CreateSquare(request.Centre,
+                    request.SurroundingsSizeMetres / request.Scale, 0d, request.Scale);
+                TerrainGrid world = await SampleAsync(context, playable.Width, source, progress, token).ConfigureAwait(false);
+                var seaFloor = request.PreviewBathymetry
+                    ? await TrySeaFloorAsync(context, world.Width, coastal, source, progress, report, token).ConfigureAwait(false)
+                    : null;
                 progress?.Report("Terrain: joining the surroundings to the playable area");
-                TerrainGrid joined = Join(world, playable);
+                TerrainGrid joined = Join(world, playable, seaFloor, (float)-request.SeaLevelMetres, token);
                 report.Add(new ReportEntry(Outcome.Built, Feature, SourceName));
+                if (seaFloor != null) report.Add(SeaFloorReport(seaFloor));
                 return joined;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -67,9 +78,8 @@ namespace WorldEngine.Core.Import
             }
         }
 
-        private static async Task<TerrainGrid> SampleAsync(ImportRequest request, int resolution, ISourceData source, IProgress<string>? progress, CancellationToken token)
+        private static async Task<TerrainGrid> SampleAsync(MapCoordinateContext context, int resolution, ISourceData source, IProgress<string>? progress, CancellationToken token)
         {
-            MapCoordinateContext context = MapCoordinateContext.CreateSquare(request.Centre, request.SurroundingsSizeMetres / request.Scale, 0d, request.Scale);
             var provider = new CopernicusDemTerrainProvider(CopernicusDemVariant.Glo90);
             CopernicusDemRequestPlan plan = provider.Plan(context);
             VerticalNormalizationResult vertical = VerticalReferenceNormalizer.NormalizeSingleSourceOrthometric(CopernicusDemTerrainProvider.VerticalReference);
@@ -113,16 +123,17 @@ namespace WorldEngine.Core.Import
         /// Lowers the sea, takes the playable heights inside the playable square, and blends from the
         /// playable edge into the surroundings over a band outside it.
         /// </summary>
-        private static TerrainGrid Join(TerrainGrid world, TerrainGrid playable)
+        private static TerrainGrid Join(TerrainGrid world, TerrainGrid playable, SeaFloor? seaFloor, float bottom, CancellationToken token)
         {
             int n = world.Width;
             double worldHalf = world.GridSpacingMeters * (n - 1) / 2d;
             double half = playable.GridSpacingMeters * (playable.Width - 1) / 2d;
             double band = 2d * half * BlendFraction;
             float[] values = world.CloneValues();
-            Parallel.For(0, n, row =>
+            Parallel.For(0, n, new ParallelOptions { CancellationToken = token }, row =>
             {
                 double z = worldHalf - row * world.GridSpacingMeters;
+                int measured = 0, shelf = 0, clipped = 0;
                 for (int column = 0; column < n; column++)
                 {
                     double x = -worldHalf + column * world.GridSpacingMeters;
@@ -132,12 +143,100 @@ namespace WorldEngine.Core.Import
                     double outside = Math.Max(Math.Abs(x), Math.Abs(z)) - half;
                     float edge = PlayableAt(playable, half, Math.Max(-half, Math.Min(half, x)), Math.Max(-half, Math.Min(half, z)));
                     if (outside <= 0d) { values[i] = edge; continue; }
+                    if (seaFloor != null && own <= SeaFloorMetres && seaFloor.IsOcean(row, column))
+                    {
+                        float depth = seaFloor.Depth[row, column];
+                        float usable = Math.Max(depth, bottom);
+                        if (usable < own)
+                        {
+                            measured++;
+                            if (depth < bottom) clipped++;
+                            own = usable;
+                        }
+                        else shelf++;
+                    }
                     double t = Math.Min(1d, outside / band);
                     double weight = t * t * (3d - 2d * t);
                     values[i] = (float)(edge + (own - edge) * weight);
                 }
+                if (seaFloor != null)
+                {
+                    Interlocked.Add(ref seaFloor.Measured, measured);
+                    Interlocked.Add(ref seaFloor.Shelf, shelf);
+                    Interlocked.Add(ref seaFloor.Clipped, clipped);
+                }
             });
             return new TerrainGrid(n, n, world.GridSpacingMeters, values);
+        }
+
+        private static async Task<SeaFloor?> TrySeaFloorAsync(MapCoordinateContext context, int resolution, bool coastal,
+            ISourceData source, IProgress<string>? progress, List<ReportEntry> report, CancellationToken token)
+        {
+            ProviderDescriptor? provider = RegionalBathymetry.For(context);
+            if (provider == null || !coastal)
+            {
+                report.Add(KeepShelf(provider == null ? "the surroundings are outside the regional bathymetry coverage" : "the playable area is inland"));
+                return null;
+            }
+
+            string name = RegionalBathymetry.Name(provider);
+            using var time = CancellationTokenSource.CreateLinkedTokenSource(token);
+            time.CancelAfter(TimeSpan.FromMinutes(2));
+            try
+            {
+                progress?.Report("Terrain: downloading " + name + " bathymetry for the surroundings");
+                TerrainGrid depth = await RegionalBathymetry.SampleAsync(provider, context, resolution, source, time.Token).ConfigureAwait(false);
+                int maskResolution = Math.Min(2048, resolution);
+                WaterMap water = await WaterLayer.ReadMapAsync(context, source, maskResolution, time.Token,
+                    context.GeometryProfile.Cs2WidthMeters).ConfigureAwait(false);
+                return new SeaFloor(provider, depth, water);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                report.Add(KeepShelf(name + " or the surroundings ocean mask took too long"));
+                return null;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                report.Add(KeepShelf(name + " or the surroundings ocean mask could not be used (" + ex.Message + ")"));
+                return null;
+            }
+        }
+
+        private static ReportEntry KeepShelf(string reason) =>
+            new ReportEntry(Outcome.Skipped, SeaFloorFeature, "kept the -4 m shelf because " + reason);
+
+        private static ReportEntry SeaFloorReport(SeaFloor sea)
+        {
+            string source = RegionalBathymetry.Name(sea.Provider);
+            if (sea.Measured == 0) return KeepShelf(source + " had no usable depths below the shelf in mapped ocean");
+            string reason = sea.Measured.ToString("N0", CultureInfo.InvariantCulture) + " ocean samples shaped from "
+                + sea.Provider.License.RequiredAttribution + " (" + RegionalBathymetry.Datum(sea.Provider) + "); "
+                + sea.Shelf.ToString("N0", CultureInfo.InvariantCulture) + " retained the shelf where depths were shallower or unavailable";
+            if (sea.Clipped > 0)
+                reason += "; " + sea.Clipped.ToString("N0", CultureInfo.InvariantCulture) + " limited by the game's minimum height";
+            return new ReportEntry(Outcome.Approximated, SeaFloorFeature, reason);
+        }
+
+        private sealed class SeaFloor
+        {
+            public SeaFloor(ProviderDescriptor provider, TerrainGrid depth, WaterMap water)
+            {
+                Provider = provider; Depth = depth; Water = water;
+            }
+
+            public ProviderDescriptor Provider { get; }
+            public TerrainGrid Depth { get; }
+            private WaterMap Water { get; }
+            public int Measured, Shelf, Clipped;
+
+            public bool IsOcean(int row, int column)
+            {
+                int last = Water.Resolution - 1;
+                int r = Math.Min(last, row * Water.Resolution / (Depth.Height - 1));
+                int c = Math.Min(last, column * Water.Resolution / (Depth.Width - 1));
+                return Water.Classes[r * Water.Resolution + c] == WaterClass.Ocean;
+            }
         }
 
         private static float PlayableAt(TerrainGrid playable, double half, double x, double z)

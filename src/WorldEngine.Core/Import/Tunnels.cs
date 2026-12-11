@@ -52,8 +52,21 @@ namespace WorldEngine.Core.Import
         /// <summary>The report note on an approach road lowered on the ramp down to a tunnel portal.</summary>
         public const string RampReason = "lowered on the ramp down to a tunnel";
 
-        /// <summary>Road tunnels and underground roads. A building passage at ground level is a surface road.</summary>
-        internal static bool IsMapped(TransportWay way) => !way.Semantics.IsBridge
+        /// <summary>
+        /// A way mapped as a tunnel on a positive layer and not as underground (ticket #129): a covered way inside
+        /// a building above the ground, such as the Port Authority Bus Terminal's upper-floor bus roads (tunnel=yes,
+        /// layer=3). It is built raised at its layer; planned as a tunnel it was sunk 12.5 m and pulled the
+        /// streets and bus ramps joining it down into cuts.
+        /// </summary>
+        internal static bool IsCoveredAbove(TransportWay way) => way.Semantics.IsTunnel && (way.Semantics.Layer ?? 0) > 0
+            && !string.Equals(way.Semantics.Tunnel, "building_passage", StringComparison.OrdinalIgnoreCase)
+            && !way.Tags.Any(t => t.Key == "location" && string.Equals(t.Value, "underground", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>The report note on a way <see cref="IsCoveredAbove"/>.</summary>
+        internal const string CoveredAboveNote = "mapped as a tunnel on a positive layer (a covered way in a building above the ground): built raised at its layer, not as a tunnel";
+
+        /// <summary>Road tunnels and underground roads. A building passage at ground level is a surface road; a covered way on a positive layer is raised.</summary>
+        internal static bool IsMapped(TransportWay way) => !way.Semantics.IsBridge && !IsCoveredAbove(way)
             && ((way.Semantics.IsTunnel && !string.Equals(way.Semantics.Tunnel, "building_passage", StringComparison.OrdinalIgnoreCase))
                 || way.Semantics.Layer < 0
                 || way.Tags.Any(t => t.Key == "location" && string.Equals(t.Value, "underground", StringComparison.OrdinalIgnoreCase)));
@@ -143,6 +156,15 @@ namespace WorldEngine.Core.Import
             }
 
             ReportCover(plan, entries, mapped);
+
+            var covered = new HashSet<string>(source.Ways.Where(w => w.Semantics.Highway.Length != 0 && IsCoveredAbove(w)).Select(RoadsLayer.FeatureName), StringComparer.Ordinal);
+            for (int i = 0; i < entries.Count && covered.Count > 0; i++)
+            {
+                ReportEntry e = entries[i];
+                if (e.Outcome == Outcome.Skipped || !covered.Contains(e.Feature) || e.Reason.Contains(CoveredAboveNote)) continue;
+                entries[i] = new ReportEntry(e.Outcome == Outcome.Built ? Outcome.Approximated : e.Outcome, e.Feature,
+                    e.Reason.Length > 0 ? e.Reason + "; " + CoveredAboveNote : CoveredAboveNote, e.Count);
+            }
 
             string At(long id)
             {

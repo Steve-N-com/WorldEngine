@@ -143,7 +143,7 @@ namespace WorldEngine.Mod.Bridge
         public void Begin()
         {
             if (_stage != Stage.Idle) throw new InvalidOperationException("Built roads are already being re-checked.");
-            _queue.Clear(); _batch.Clear(); _refused.Clear();
+            _queue.Clear(); _batch.Clear(); _refused.Clear(); _editorOnly.Clear();
             _checked = 0; _noPreview = 0; _frames = 0; _settleFrames = 0; _stopRequested = false;
             using (NativeArray<Entity> entities = _edges.ToEntityArray(Allocator.Temp))
                 _queue.AddRange(entities);
@@ -247,6 +247,8 @@ namespace WorldEngine.Mod.Bridge
             {
                 m_Original = edge,
                 m_Prefab = EntityManager.GetComponentData<PrefabRef>(edge).m_Prefab,
+                // The game exempts an aisle from its own lot's stall markings.
+                m_Owner = EntityManager.HasComponent<Owner>(edge) ? EntityManager.GetComponentData<Owner>(edge).m_Owner : Entity.Null,
                 m_Flags = CreationFlags.Align | CreationFlags.SubElevation | CreationFlags.Upgrade | CreationFlags.Parent
             });
             buffer.AddComponent(definition, EntityManager.HasComponent<Upgraded>(edge) ? EntityManager.GetComponentData<Upgraded>(edge) : default);
@@ -306,6 +308,12 @@ namespace WorldEngine.Mod.Bridge
                     Entity original = temps[i].m_Original;
                     if (original == Entity.Null || !EntityManager.Exists(original)) continue;
                     string reason = reasons.TryGetValue(entities[i], out string? r) ? r : "an error without a type";
+                    if (reason.Contains(EditorOnly))
+                    {
+                        reason = string.Join(", ", reason.Split(new[] { ", " }, StringSplitOptions.None).Where(part => !part.Contains(EditorOnly)));
+                        if (reason.Length == 0) { if (!_refused.ContainsKey(original)) _editorOnly.Add(original); continue; }
+                    }
+                    _editorOnly.Remove(original);
                     if (_refused.TryGetValue(original, out Refusal? known))
                     {
                         foreach (string part in reason.Split(new[] { ", " }, StringSplitOptions.None))
@@ -413,6 +421,7 @@ namespace WorldEngine.Mod.Bridge
         private Dictionary<Entity, string> ErrorReasons()
         {
             var result = new Dictionary<Entity, string>();
+            using (NativeArray<Entity> icons = _icons.ToEntityArray(Allocator.Temp))
             using (NativeArray<Owner> owners = _icons.ToComponentDataArray<Owner>(Allocator.Temp))
             using (NativeArray<PrefabRef> prefabs = _icons.ToComponentDataArray<PrefabRef>(Allocator.Temp))
             {
@@ -420,12 +429,46 @@ namespace WorldEngine.Mod.Bridge
                 {
                     if (!EntityManager.HasComponent<ToolErrorData>(prefabs[i].m_Prefab)) continue;
                     string name = Words(EntityManager.GetComponentData<ToolErrorData>(prefabs[i].m_Prefab).m_Error.ToString());
+                    // What the piece is in the way of, where the game names it (the icon's target): told apart for the parking lot trial.
+                    if (EntityManager.HasComponent<Target>(icons[i]))
+                    {
+                        Entity other = EntityManager.GetComponentData<Target>(icons[i]).m_Target;
+                        if (other != Entity.Null && EntityManager.Exists(other))
+                            name += EntityManager.HasComponent<Edge>(other) ? (EntityManager.HasComponent<Owner>(other) ? " with a parking lot's road" : " with a road or path or track")
+                                : EntityManager.HasComponent<Game.Areas.Area>(other) ? (EditorOnlyArea(other) ? EditorOnly : " with an area")
+                                : EntityManager.HasComponent<Game.Objects.Object>(other) ? (EntityManager.HasComponent<Owner>(other) ? " with an owned object (a stall marking)" : " with an object")
+                                : " with something else";
+                    }
                     if (!result.TryGetValue(owners[i].m_Owner, out string? previous)) result[owners[i].m_Owner] = name;
                     else if (!previous.Split(new[] { ", " }, StringSplitOptions.None).Contains(name)) result[owners[i].m_Owner] = previous + ", " + name;
                 }
             }
             return result;
         }
+
+        /// <summary>Marks an error only the editor raises, so it is left out of what a city would refuse.</summary>
+        private const string EditorOnly = " with a surface only the editor treats as solid";
+
+        /// <summary>
+        /// True for a surface or space area that stops a road only in the editor. The game adds the solid flag to such an area
+        /// that has no owner when it validates in the editor, and not in a city (Game.Areas.AreaUtils.SetCollisionFlags, called
+        /// from Game.Net.ValidationHelpers' area check with "!m_EditorMode || the area has an owner"; Game.dll 1.7.0f1, read on
+        /// 2026-12-05). The re-check cannot switch that editor flag off, so the pavement of the imported parking lots made it
+        /// refuse 1,400 road pieces in Davis that a city would not.
+        /// </summary>
+        private bool EditorOnlyArea(Entity area)
+        {
+            if (EntityManager.HasComponent<Owner>(area) || !EntityManager.HasComponent<PrefabRef>(area)) return false;
+            Entity prefab = EntityManager.GetComponentData<PrefabRef>(area).m_Prefab;
+            if (!EntityManager.HasComponent<AreaGeometryData>(prefab)) return false;
+            AreaGeometryData data = EntityManager.GetComponentData<AreaGeometryData>(prefab);
+            return (data.m_Type == Game.Areas.AreaType.Space || data.m_Type == Game.Areas.AreaType.Surface)
+                && (data.m_Flags & (Game.Areas.GeometryFlags.PhysicalGeometry | Game.Areas.GeometryFlags.ProtectedArea)) == 0;
+        }
+
+        /// <summary>Road pieces whose only error was one the editor alone raises; not among the refused.</summary>
+        public int EditorOnlyPieces => _editorOnly.Count;
+        private readonly HashSet<Entity> _editorOnly = new HashSet<Entity>();
 
         private static string Words(string name)
         {

@@ -17,13 +17,13 @@ using WorldEngine.Core.Providers.Networking;
 using WorldEngine.Core.Providers.OSM;
 using WorldEngine.Core.Providers.Provenance;
 using WorldEngine.Core.Providers.RateLimiting;
+using WorldEngine.Core.Trees;
 
 namespace WorldEngine.Core.Import
 {
     /// <summary>
-    /// The street trees OpenStreetMap maps: single trees (natural=tree) and tree rows
-    /// (natural=tree_row), in CS2 metres. A kerb gets the game's street trees only where these
-    /// stand along it (ticket #74): tree cover from above cannot tell street trees from garden trees.
+    /// OpenStreetMap's single trees (natural=tree) and tree rows (natural=tree_row), in CS2 metres.
+    /// The Trees Layer plants these features. Road upgrades use them to tell which kerbs are tree-lined.
     /// </summary>
     public sealed class StreetTrees
     {
@@ -59,6 +59,34 @@ namespace WorldEngine.Core.Import
                 }
                 if (row.Count > 0) Add(row[row.Count - 1]);
             }
+        }
+
+        private StreetTrees(IReadOnlyList<Feature> features)
+            : this(features.Where(f => !f.IsRow).Select(f => f.Points[0]),
+                features.Where(f => f.IsRow && f.Points.Length > 0).Select(f => (IReadOnlyList<RoadPoint>)f.Points))
+        {
+            Features = features;
+        }
+
+        internal IReadOnlyList<Feature> Features { get; } = Array.Empty<Feature>();
+
+        internal readonly struct Feature
+        {
+            public Feature(long id, bool isRow, RoadPoint[] points, Dictionary<string, string> tags)
+            {
+                Id = id;
+                IsRow = isRow;
+                Points = points;
+                Leaf = MappedTrees.LeafOf(tags);
+                Genus = MappedTrees.GenusOf(tags);
+            }
+
+            public long Id { get; }
+            public bool IsRow { get; }
+            public RoadPoint[] Points { get; }
+            public MappedLeaf Leaf { get; }
+            public TreeGenus? Genus { get; }
+            public string SourceId => (IsRow ? "osm:way:" : "osm:node:") + Id.ToString(CultureInfo.InvariantCulture);
         }
 
         /// <summary>Mapped single trees.</summary>
@@ -146,8 +174,7 @@ namespace WorldEngine.Core.Import
         {
             Uri[] endpoints = OverpassEndpointPool.Resolve(OpenStreetMapTransportProvider.DefaultEndpoint, OpenStreetMapTransportProvider.DefaultEndpoint);
             GeographicEnvelope envelope = context.ProviderQueryEnvelope;
-            var trees = new List<RoadPoint>();
-            var rows = new List<IReadOnlyList<RoadPoint>>();
+            var features = new List<Feature>();
             RoadPoint Project(double lat, double lon)
             {
                 Cs2HorizontalCoordinate c = context.RealToCS2(new Wgs84Coordinate(lat, lon));
@@ -163,64 +190,63 @@ namespace WorldEngine.Core.Import
                 });
                 SourceResponse response = await source.FetchAsync(new DownloadRequestSpec(identity, endpoints, server => Post(server, query)), token).ConfigureAwait(false);
                 if (!response.Succeeded) throw new IOException(response.Failure);
-                using (Stream stream = response.OpenRead()) Read(stream, Project, trees, rows, token);
+                using (Stream stream = response.OpenRead()) Read(stream, Project, features, token);
             }
-            return new StreetTrees(trees, rows);
+            return new StreetTrees(features.GroupBy(f => (f.IsRow, f.Id)).Select(g => g.First())
+                .OrderBy(f => f.IsRow).ThenBy(f => f.Id).ToArray());
         }
 
         /// <summary>Reads the trees and tree rows of an OpenStreetMap XML answer.</summary>
-        internal static void Read(Stream stream, Func<double, double, RoadPoint> project, List<RoadPoint> trees, List<IReadOnlyList<RoadPoint>> rows, CancellationToken token)
+        private static void Read(Stream stream, Func<double, double, RoadPoint> project, List<Feature> features, CancellationToken token)
         {
             var nodes = new Dictionary<long, RoadPoint>();
-            var treeIds = new List<long>();
-            var rowRefs = new List<List<long>>();
+            var tagged = new List<(long Id, List<long>? Refs, Dictionary<string, string> Tags)>();
             using (XmlReader x = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, IgnoreWhitespace = true }))
             {
-                long node = 0;
-                List<long>? way = null;
-                bool inNode = false, inWay = false;
+                if (x.MoveToContent() != XmlNodeType.Element || x.Name != "osm")
+                    throw new IOException("OpenStreetMap did not return an OSM tree response");
+                long id = 0;
+                List<long>? refs = null;
+                var tags = new Dictionary<string, string>(StringComparer.Ordinal);
                 while (x.Read())
                 {
                     token.ThrowIfCancellationRequested();
-                    if (x.NodeType == XmlNodeType.EndElement)
+                    if (x.NodeType == XmlNodeType.EndElement && (x.Name == "node" || x.Name == "way"))
                     {
-                        if (x.Name == "node") inNode = false;
-                        else if (x.Name == "way") { inWay = false; way = null; }
-                        continue;
+                        if (tags.TryGetValue("natural", out string? natural) && natural == (x.Name == "node" ? "tree" : "tree_row"))
+                            tagged.Add((id, refs, tags));
                     }
                     if (x.NodeType != XmlNodeType.Element) continue;
+                    if (x.Depth == 1 && x.Name == "remark")
+                        throw new IOException("OpenStreetMap returned an incomplete tree and tree row response");
                     switch (x.Name)
                     {
                         case "node":
-                            node = long.Parse(x.GetAttribute("id"), CultureInfo.InvariantCulture);
-                            nodes[node] = project(double.Parse(x.GetAttribute("lat"), CultureInfo.InvariantCulture), double.Parse(x.GetAttribute("lon"), CultureInfo.InvariantCulture));
-                            inNode = !x.IsEmptyElement;
-                            break;
                         case "way":
-                            way = new List<long>();
-                            inWay = !x.IsEmptyElement;
+                            id = long.Parse(x.GetAttribute("id"), CultureInfo.InvariantCulture);
+                            tags = new Dictionary<string, string>(StringComparer.Ordinal);
+                            refs = x.Name == "way" ? new List<long>() : null;
+                            if (x.Name == "node")
+                                nodes[id] = project(double.Parse(x.GetAttribute("lat"), CultureInfo.InvariantCulture), double.Parse(x.GetAttribute("lon"), CultureInfo.InvariantCulture));
                             break;
                         case "nd":
-                            if (inWay && way != null) way.Add(long.Parse(x.GetAttribute("ref"), CultureInfo.InvariantCulture));
+                            refs?.Add(long.Parse(x.GetAttribute("ref"), CultureInfo.InvariantCulture));
                             break;
                         case "tag":
-                            if (x.GetAttribute("k") != "natural") break;
-                            string v = x.GetAttribute("v");
-                            if (inNode && v == "tree") treeIds.Add(node);
-                            else if (inWay && way != null && v == "tree_row") rowRefs.Add(way);
+                            tags[x.GetAttribute("k") ?? string.Empty] = x.GetAttribute("v") ?? string.Empty;
                             break;
                     }
                 }
             }
-            foreach (long id in treeIds) trees.Add(nodes[id]);
-            foreach (List<long> refs in rowRefs)
+            foreach (var feature in tagged)
             {
-                RoadPoint[] row = refs.Where(nodes.ContainsKey).Select(r => nodes[r]).ToArray();
-                if (row.Length > 0) rows.Add(row);
+                RoadPoint[] points = feature.Refs == null ? new[] { nodes[feature.Id] }
+                    : feature.Refs.All(nodes.ContainsKey) ? feature.Refs.Select(r => nodes[r]).ToArray() : Array.Empty<RoadPoint>();
+                features.Add(new Feature(feature.Id, feature.Refs != null, points, feature.Tags));
             }
         }
 
-        private static HttpRequestMessage Post(Uri endpoint, string query)
+        internal static HttpRequestMessage Post(Uri endpoint, string query)
         {
             var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
             request.Headers.TryAddWithoutValidation("Accept", "application/xml");
@@ -229,9 +255,9 @@ namespace WorldEngine.Core.Import
             return request;
         }
 
-        private static string F(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+        internal static string F(double value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-        private static string Sha256(string text)
+        internal static string Sha256(string text)
         {
             using (SHA256 sha = SHA256.Create())
                 return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(text)).Select(b => b.ToString("X2", CultureInfo.InvariantCulture)));

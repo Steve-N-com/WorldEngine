@@ -30,6 +30,8 @@ namespace WorldEngine.Core.Trees
     {
         /// <summary>The WorldCover class for tree cover.</summary>
         public const byte TreeCover = 10;
+        /// <summary>The WorldCover classes for built-up land and for mangroves.</summary>
+        public const byte BuiltUp = 50, Mangroves = 95;
 
         private const string UrlTemplate = "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_{0}_Map.tif";
         private const string UserAgent = Providers.Networking.ClientIdentity.UserAgent;

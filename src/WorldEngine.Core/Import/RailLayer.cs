@@ -162,6 +162,8 @@ namespace WorldEngine.Core.Import
                 int? level = GradeLevel(way);
                 if (level.HasValue) levels[RoadsLayer.SourceId(way)] = level.Value;
                 if (value == "light_rail") notes[FeatureName(way)] = "light rail built as tram track";
+                if (Tunnels.IsCoveredAbove(way))
+                    notes[FeatureName(way)] = notes.TryGetValue(FeatureName(way), out string? note) ? note + "; " + Tunnels.CoveredAboveNote : Tunnels.CoveredAboveNote;
             }
             foreach (KeyValuePair<string, int> p in notTracks.OrderBy(p => p.Key, StringComparer.Ordinal))
                 report.Add(new ReportEntry(Outcome.Skipped, "Railway " + p.Key + " features",
@@ -354,7 +356,7 @@ namespace WorldEngine.Core.Import
         {
             int layer = way.Semantics.Layer ?? 0;
             if (way.Semantics.IsBridge) return Math.Max(1, layer);
-            if (way.Semantics.IsTunnel && !string.Equals(way.Semantics.Tunnel, "building_passage", StringComparison.OrdinalIgnoreCase)) return Math.Min(-1, layer);
+            if (way.Semantics.IsTunnel && !Tunnels.IsCoveredAbove(way) && !string.Equals(way.Semantics.Tunnel, "building_passage", StringComparison.OrdinalIgnoreCase)) return Math.Min(-1, layer);
             if (layer < 0) return layer;
             return layer > 0 ? layer : (int?)null;
         }

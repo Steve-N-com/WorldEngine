@@ -113,6 +113,11 @@ namespace WorldEngine.Core.Import
                 l.Entries.Select(e => e.Feature == entry.Feature ? entry : e), l.Notes)));
         }
 
+        /// <summary>Replaces outcomes for one applied Layer, retaining its other entries and notes.</summary>
+        public ImportReport WithFeatureOutcomes(Layer layer, IReadOnlyDictionary<string, ReportEntry> outcomes) =>
+            new ImportReport(Layers.Select(l => l.Layer != layer ? l : new LayerReport(layer,
+                l.Entries.Select(e => outcomes.TryGetValue(e.Feature, out ReportEntry? applied) ? applied : e), l.Notes)));
+
         /// <summary>The report as plain text for the panel and the log.</summary>
         public string ToText() => Text(int.MaxValue);
 

@@ -113,7 +113,8 @@ namespace WorldEngine.Core.Import
             List<ReportEntry> report, IProgress<string>? progress, IReadOnlyDictionary<string, CarriagewayFacts>? carriageways = null, bool leaveOutAlongside = false,
             List<ShortDeadEnds.Candidate>? deadEnds = null,
             (int Merged, int Left, IReadOnlyDictionary<string, RoadPoint[]> Origins, HashSet<string> KeepCarriageways)? surfaceBlocks = null,
-            HashSet<string>? restrictedJunctions = null, HashSet<string>? viaWays = null, HighwayFallback? fallback = null)
+            HashSet<string>? restrictedJunctions = null, HashSet<string>? viaWays = null, HighwayFallback? fallback = null,
+            IReadOnlyDictionary<string, double>? widthsWithoutLaneFill = null)
         {
             // Turn channels at junction corners first: the junction then shows its real arms.
             pieces = TurnChannels.Absorb(pieces, carriageways, report, out int channels, restrictedJunctions, viaWays);
@@ -132,7 +133,7 @@ namespace WorldEngine.Core.Import
             progress?.Report("Roads: merged " + raised.Merged.ToString(CultureInfo.InvariantCulture) + " stretches of raised carriageways too close to build both into one deck, left "
                 + raised.Left.ToString(CultureInfo.InvariantCulture) + " pairs"
                 + (raised.Left == 0 ? string.Empty : " (" + string.Join(", ", raised.LeftBecause.Select(x => x.Key + ": " + x.Value.ToString(CultureInfo.InvariantCulture))) + ")"));
-            var network = new Network(pieces, catalogue, carriageways, divided.JunctionOrigins, restrictedJunctions, viaWays, fallback)
+            var network = new Network(pieces, catalogue, carriageways, divided.JunctionOrigins, restrictedJunctions, viaWays, fallback, widthsWithoutLaneFill)
             { LeaveOutAlongside = leaveOutAlongside };
             int merges = network.MergeCloseJunctions();
             (int absorbed, int mergedAfterJoining) = network.AbsorbShortPieces();
@@ -272,11 +273,12 @@ namespace WorldEngine.Core.Import
             private readonly IReadOnlyDictionary<string, RoadPoint[]>? _streetOrigins;
             private readonly HashSet<string>? _restrictedJunctions, _viaWays;
             private readonly HighwayFallback? _fallback;
+            private readonly IReadOnlyDictionary<string, double>? _widthsWithoutLaneFill;
             internal int HighwayJunctionsRetained { get; private set; }
 
             public Network(IReadOnlyList<(RoadSubmission Road, RoadTypeChoice Choice)> pieces, RoadCatalogue catalogue, IReadOnlyDictionary<string, CarriagewayFacts>? carriageways = null,
                 IReadOnlyDictionary<string, RoadPoint[]>? streetOrigins = null, HashSet<string>? restrictedJunctions = null, HashSet<string>? viaWays = null,
-                HighwayFallback? fallback = null)
+                HighwayFallback? fallback = null, IReadOnlyDictionary<string, double>? widthsWithoutLaneFill = null)
             {
                 _catalogue = catalogue;
                 _carriageways = carriageways;
@@ -284,6 +286,7 @@ namespace WorldEngine.Core.Import
                 _restrictedJunctions = restrictedJunctions;
                 _viaWays = viaWays;
                 _fallback = fallback;
+                _widthsWithoutLaneFill = widthsWithoutLaneFill;
                 for (int i = 0; i < pieces.Count; i++)
                 {
                     var (road, choice) = pieces[i];
@@ -450,7 +453,17 @@ namespace WorldEngine.Core.Import
                 return (keep, drop, at);
             }
 
-            private bool CanMoveTogether(Piece piece) => CanMoveTogetherSeparately(piece) || TryLegacyJoin(piece, out _, out _);
+            private bool CanMoveTogether(Piece piece)
+            {
+                bool separate = CanMoveTogetherSeparately(piece);
+                if (!separate && !TryLegacyJoin(piece, out _, out _)) return false;
+                if (!IsShortAsymmetricStreet(piece)) return true;
+
+                // A short piece must not push nearby arms past their mapped movement limit.
+                var (keep, drop, at) = MergePosition(piece, legacy: !separate);
+                return FitsMovedArms(piece, keep, at, includeSourceEnd: true)
+                    && FitsMovedArms(piece, drop, at, includeSourceEnd: true);
+            }
 
             // Highway approaches need both ends to fit their ramp arms. At a divided surface crossing,
             // parallel links belong to one intersection; a single connector separates the directional nodes.
@@ -483,6 +496,12 @@ namespace WorldEngine.Core.Import
                     || !a.Pieces.Any(IsHighway) && !b.Pieces.Any(IsHighway)) return false;
                 var arms = a.Pieces.Concat(b.Pieces).Where(p => p != piece);
                 var (keep, drop, point) = MergePosition(piece, legacy: true);
+                if (!WithinMergeMove(keep, point) || !WithinMergeMove(drop, point))
+                {
+                    Note(piece, "its junctions stayed separate because the fallback merge would move a road end more than "
+                        + Metres(StreetScores.MaximumMergeMove));
+                    return false;
+                }
                 if (HasSurfaceBlocks && (keep.Generalised || drop.Generalised) && (!WithinStreetMove(keep, point) || !WithinStreetMove(drop, point))) return false;
                 candidate = new HighwayMerge(false, new[] { piece.Road }, arms.Select(p => p.Road), a.Position, b.Position);
                 return _fallback.TryUse(candidate, out reason);
@@ -755,8 +774,43 @@ namespace WorldEngine.Core.Import
             private bool WithinFootprint(Piece piece, Node a, Node b)
             {
                 double footprint = a.Pieces.Max(p => p.Type.WidthMeters) / 2d + b.Pieces.Max(p => p.Type.WidthMeters) / 2d;
-                if (piece.Length >= footprint || a.Degree + b.Degree - 2 > MaximumClusterArms) return false;
-                return !CrossesDividedRoad(piece, a, b);
+                if (piece.Length >= footprint || a.Degree + b.Degree - 2 > MaximumClusterArms || CrossesDividedRoad(piece, a, b)) return false;
+                if (_widthsWithoutLaneFill == null || _widthsWithoutLaneFill.Count == 0
+                    || piece.Length < (a.Pieces.Max(WidthWithoutLaneFill) + b.Pieces.Max(WidthWithoutLaneFill)) / 2d)
+                    return true;
+
+                // A newly inferred width must not pull a connecting street sideways off its mapped course.
+                var (keep, drop, at) = MergePosition(piece);
+                return FitsMovedArms(piece, keep, at) && FitsMovedArms(piece, drop, at);
+
+                double WidthWithoutLaneFill(Piece arm) => _widthsWithoutLaneFill.TryGetValue(arm.Road.SourceId, out double width)
+                    ? Math.Min(width, arm.Type.WidthMeters) : arm.Type.WidthMeters;
+            }
+
+            private static bool FitsMovedArms(Piece connector, Node junction, RoadPoint at, bool includeSourceEnd = false)
+            {
+                foreach (Piece arm in junction.Pieces)
+                {
+                    if (arm == connector) continue;
+                    var current = Oriented(arm, junction.Id);
+                    if (!Fits(current)) return false;
+                    if (!includeSourceEnd) continue;
+
+                    RoadSubmission original = arm.Road;
+                    var source = arm.StartId == junction.Id
+                        ? new RoadCurveFit.Cubic(original.Start, original.Control1, original.Control2, original.End)
+                        : new RoadCurveFit.Cubic(original.End, original.Control2, original.Control1, original.Start);
+                    // An absorbed piece can give the arm a new endpoint. Check the original only where it still belongs to this junction.
+                    if (junction.PreviousPositions.Contains(source.A) && !Fits(source)) return false;
+                }
+                return true;
+
+                bool Fits(RoadCurveFit.Cubic curve)
+                {
+                    RoadPoint axis = Direction(curve.A, curve.B, curve.C, curve.D);
+                    double sideways = Math.Abs((at.X - curve.A.X) * axis.Z - (at.Z - curve.A.Z) * axis.X);
+                    return sideways <= StreetScores.MaximumEndMove + 1e-6;
+                }
             }
 
             /// <summary>
@@ -1034,6 +1088,14 @@ namespace WorldEngine.Core.Import
                         foreach (Piece other in moved!.Pieces) pending.Push(other);
                         continue;
                     }
+                    if (IsShortAsymmetricStreet(piece) && FitShortConnector(piece, a, b, keepLaneCapacity: true))
+                    {
+                        Note(piece, "a " + Metres(before) + " piece too short for its road type was lengthened to " + Metres(piece.Length)
+                            + " while keeping its mapped lanes and both junctions");
+                        lengthened++;
+                        foreach (Piece arm in a.Pieces.Concat(b.Pieces).Distinct()) pending.Push(arm);
+                        continue;
+                    }
                     Remove(piece);
                     Note(piece, "a " + Metres(piece.Length) + " piece between two junctions is shorter than CS2 can build (" + Metres(minimum) + " for " + Name(piece.Type)
                         + ", and no narrower road type fits), so it was left out rather than forced");
@@ -1043,6 +1105,12 @@ namespace WorldEngine.Core.Import
                 Connected = connected;
                 return (skipped, narrower, tooShort);
             }
+
+            private bool IsShortAsymmetricStreet(Piece piece) =>
+                piece.Type.HasAsymmetricLanes && !piece.Type.IsRoadBuilder && piece.StartId != piece.EndId && !SurfaceStreets.IsBlock(piece.Road)
+                && Facts(piece) is { } facts && facts.Class > RoadClass.Trunk && SurfaceStreets.IsSurface(facts)
+                && piece.Length >= 2 * (MinimumEdgeLengthFloorMeters + LengthBufferMeters)
+                && piece.Length < Minimum(piece, piece.Type);
 
             /// <summary>
             /// Ticket-120: a piece too short to build whose two ends can become one junction without
@@ -1214,6 +1282,18 @@ namespace WorldEngine.Core.Import
             /// where it was; else the widest narrower type whose half width fits the bend is
             /// chosen; else the piece is left out with the reason.
             /// </summary>
+            /// <summary>The widest gap between the two ends of a hairpin that are made one point: each end moves half of it, within the 10 m limit.</summary>
+            public const double HairpinGapMetres = 20d;
+
+            /// <summary>How far a bend too tight to build may be eased off its mapped line (the sideways move limit).</summary>
+            public const double WideEaseMetres = 10d;
+
+            /// <summary>Bends eased further than half the road's width instead of being left out.</summary>
+            public int WideEased { get; private set; }
+
+            /// <summary>Hairpins too tight to build drawn as a sharp turn at one point instead of being left out.</summary>
+            public int Hairpins { get; private set; }
+
             public (int Eased, int Narrower, int Skipped) PreCheckBends() => PreCheckBends(_pieces.ToArray(), easeOnly: false);
 
             // Ticket-120: after a short piece was kept connected, its moved or refitted neighbours are only eased
@@ -1258,6 +1338,36 @@ namespace WorldEngine.Core.Import
                         && _nodes[piece.EndId].Pieces.Any(p => p != piece && p.Road.SourceId == piece.Road.SourceId && p.StartId == piece.EndId))
                     {
                         Note(piece, "kept a tight turn for placement because leaving it out would break the mapped one-way road");
+                        continue;
+                    }
+                    // Eased further than half its width, within the 10 m a road may be moved sideways (2026-12-04): a road a
+                    // few metres off its mapped bend instead of a gap in the road.
+                    foreach (double k in new[] { 0.75, 0.5, 0.25, 0d })
+                    {
+                        RoadPoint b = new RoadPoint(piece.A.X + (piece.B.X - piece.A.X) * k, piece.A.Z + (piece.B.Z - piece.A.Z) * k);
+                        RoadPoint c = new RoadPoint(piece.D.X + (piece.C.X - piece.D.X) * k, piece.D.Z + (piece.C.Z - piece.D.Z) * k);
+                        if (k == 0d) { b = new RoadPoint(piece.A.X + (piece.D.X - piece.A.X) / 3, piece.A.Z + (piece.D.Z - piece.A.Z) / 3); c = new RoadPoint(piece.A.X + 2 * (piece.D.X - piece.A.X) / 3, piece.A.Z + 2 * (piece.D.Z - piece.A.Z) / 3); }
+                        if (RoadCurveFit.MinimumRadius(piece.A, b, c, piece.D) < piece.Type.WidthMeters / 2d) continue;
+                        RoadPoint[] after = Samples(piece.A, b, c, piece.D, 32);
+                        double off = before.Max(s => DistanceToPolyline(s, after));
+                        if (off > WideEaseMetres || CurveLength(piece.A, b, c, piece.D) < Minimum(piece, piece.Type)) continue;
+                        piece.B = b; piece.C = c; piece.Measure();
+                        Note(piece, "a piece bending with a radius of " + Metres(radius) + ", tighter than the game builds, was eased into a gentler curve up to " + Metres(off) + " from its mapped line");
+                        eased++; WideEased++; done = true;
+                        break;
+                    }
+                    if (done) continue;
+                    // A hairpin (Navagio's cliff road, 2026-12-04): its two ends lie closer together than the road can turn
+                    // between, so they become one junction where the road turns back on itself, rather than a gap in the road.
+                    if (piece.StartId != piece.EndId && _nodes[piece.StartId].Degree == 2 && _nodes[piece.EndId].Degree == 2
+                        && Distance(piece.A, piece.D) <= HairpinGapMetres && CanMergeEnds(piece))
+                    {
+                        double length = piece.Length;
+                        Node keep = MergeNodes(piece, "a " + Metres(length) + " hairpin bending with a radius of " + Metres(radius)
+                            + ", tighter than half the width of any road type that fits it, was drawn as a sharp turn at one point (its two ends, "
+                            + Metres(Distance(piece.A, piece.D)) + " apart, became one), so the road stays in one piece");
+                        Hairpins++;
+                        EaseBends(keep.Pieces.ToArray());
                         continue;
                     }
                     Remove(piece);

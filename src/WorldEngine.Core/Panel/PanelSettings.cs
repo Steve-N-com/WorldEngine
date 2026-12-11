@@ -19,11 +19,11 @@ namespace WorldEngine.Core.Panel
 
         public DetailLevel DetailLevel { get; set; } = PanelDefaults.DetailLevel;
 
-        /// <summary>The checked Layers, in Layer order. The file stores the unchecked ones, so a Layer added later starts checked.</summary>
+        /// <summary>The checked Layers, in Layer order. The file stores differences from the defaults.</summary>
         public IReadOnlyList<Layer> Layers
         {
             get => _layers;
-            set => _layers = PanelDefaults.Layers.Where(new HashSet<Layer>(value ?? Array.Empty<Layer>()).Contains).ToArray();
+            set => _layers = PanelDefaults.AllLayers.Where(new HashSet<Layer>(value ?? Array.Empty<Layer>()).Contains).ToArray();
         }
 
         public TreeDensity TreeDensity { get; set; } = PanelDefaults.TreeDensity;
@@ -33,14 +33,19 @@ namespace WorldEngine.Core.Panel
         public bool ForceInvalidShape { get; set; } = PanelDefaults.ForceInvalidShape;
         public bool RecheckBuiltRoads { get; set; } = PanelDefaults.RecheckBuiltRoads;
         public bool DiagnosticTables { get; set; } = PanelDefaults.DiagnosticTables;
+        public bool ParkingLots { get; set; } = PanelDefaults.ParkingLots;
+        public bool MappedGroundPaint { get; set; } = PanelDefaults.MappedGroundPaint;
+        public bool RealSeaFloor { get; set; } = PanelDefaults.RealSeaFloor;
 
         /// <summary>The settings as the file holds them: a comment line, then one "key=value" line each.</summary>
         public string ToText()
         {
-            var off = PanelDefaults.Layers.Where(l => !_layers.Contains(l));
+            var off = PanelDefaults.Layers.Except(_layers);
+            var on = _layers.Except(PanelDefaults.Layers);
             return new StringBuilder()
                 .Append(Header).Append('\n')
                 .Append("detailLevel=").Append(DetailLevel).Append('\n')
+                .Append("layersOn=").Append(string.Join(",", on)).Append('\n')
                 .Append("layersOff=").Append(string.Join(",", off)).Append('\n')
                 .Append("treeDensity=").Append(TreeDensity).Append('\n')
                 .Append("smoothing=").Append(Smoothing).Append('\n')
@@ -48,6 +53,9 @@ namespace WorldEngine.Core.Panel
                 .Append("forceInvalidShape=").Append(Bool(ForceInvalidShape)).Append('\n')
                 .Append("recheckBuiltRoads=").Append(Bool(RecheckBuiltRoads)).Append('\n')
                 .Append("diagnosticTables=").Append(Bool(DiagnosticTables)).Append('\n')
+                .Append("parkingLots=").Append(Bool(ParkingLots)).Append('\n')
+                .Append("mappedGroundPaint=").Append(Bool(MappedGroundPaint)).Append('\n')
+                .Append("realSeaFloor=").Append(Bool(RealSeaFloor)).Append('\n')
                 .Append("roadClasses=").Append(RoadClassChoice.Text(RoadClasses).Replace(" ", string.Empty)).Append('\n')
                 .ToString();
         }
@@ -56,6 +64,8 @@ namespace WorldEngine.Core.Panel
         public static PanelSettings Parse(string? text)
         {
             var settings = new PanelSettings();
+            var off = new HashSet<Layer>();
+            var on = new HashSet<Layer>();
             foreach (string raw in (text ?? string.Empty).Split('\n'))
             {
                 string line = raw.Trim();
@@ -66,10 +76,11 @@ namespace WorldEngine.Core.Panel
                 {
                     case "detailLevel": if (TryName(value, out DetailLevel level)) settings.DetailLevel = level; break;
                     case "layersOff":
-                        var off = new HashSet<Layer>();
+                    case "layersOn":
+                        var selected = key == "layersOn" ? on : off;
+                        selected.Clear();
                         foreach (string name in value.Split(','))
-                            if (TryName(name.Trim(), out Layer layer)) off.Add(layer);
-                        settings.Layers = PanelDefaults.Layers.Where(l => !off.Contains(l)).ToArray();
+                            if (TryName(name.Trim(), out Layer layer)) selected.Add(layer);
                         break;
                     case "roadClasses": if (RoadClassChoice.TryParse(value, out RoadClasses classes)) settings.RoadClasses = classes; break;
                     case "treeDensity": if (TryName(value, out TreeDensity density)) settings.TreeDensity = density; break;
@@ -78,8 +89,12 @@ namespace WorldEngine.Core.Panel
                     case "forceInvalidShape": if (bool.TryParse(value, out bool force)) settings.ForceInvalidShape = force; break;
                     case "recheckBuiltRoads": if (bool.TryParse(value, out bool recheck)) settings.RecheckBuiltRoads = recheck; break;
                     case "diagnosticTables": if (bool.TryParse(value, out bool tables)) settings.DiagnosticTables = tables; break;
+                    case "parkingLots": if (bool.TryParse(value, out bool parking)) settings.ParkingLots = parking; break;
+                    case "mappedGroundPaint": if (bool.TryParse(value, out bool ground)) settings.MappedGroundPaint = ground; break;
+                    case "realSeaFloor": if (bool.TryParse(value, out bool seaFloor)) settings.RealSeaFloor = seaFloor; break;
                 }
             }
+            settings.Layers = PanelDefaults.Layers.Union(on).Except(off).ToArray();
             return settings;
         }
 

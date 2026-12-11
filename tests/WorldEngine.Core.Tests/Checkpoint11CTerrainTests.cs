@@ -40,6 +40,8 @@ internal static class Checkpoint11CTerrainTests
         C(high.ElevationTiles.Count>standard.ElevationTiles.Count&&high.ElevationTiles.All(x=>x.Width<=Usgs3DepTerrainProvider.ReliableTileDimension&&x.Height<=Usgs3DepTerrainProvider.ReliableTileDimension),"11C high-fidelity acquisition remains deterministic <=2048-pixel tiled requests");
         C(high.ElevationTiles.All(x=>x.Uri.Contains("compression=LZ77",StringComparison.Ordinal)),"11C every high-fidelity USGS TIFF request asks for lossless LZ77");
         C(high.ElevationTiles.All(x=>x.Request.Identity.CanonicalMetadata.Contains("fidelityProfile=nyquist-2x-source/1",StringComparison.Ordinal)),"11C fidelity profile participates in raw request identity");
+        // Issue #7: ground without 3DEP data comes back as 0 with no GDAL_NODATA tag (Furano, Japan, imported flat); its catalog is empty.
+        using(var empty=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"features\":[]}"))){var none=Usgs3DepTerrainProvider.ParseCatalog(empty);C(none.DatasetIds.Count==0&&none.Sources.Count==0&&none.VerticalDatums.Count==0,"11C an empty 3DEP catalog (no data under the map) parses as no datasets");}
         C(high.ElevationRequest.Identity.RequestKey!=standard.ElevationRequest.Identity.RequestKey,"11C high-fidelity raw cache identity cannot alias legacy 11A terrain tiles");
         C(high.ElevationTiles.Select(x=>x.Request.Identity.RequestKey).SequenceEqual(high2.ElevationTiles.Select(x=>x.Request.Identity.RequestKey)),"11C high-fidelity tile identities are deterministic");
 

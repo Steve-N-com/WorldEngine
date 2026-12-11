@@ -2,6 +2,8 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using WorldEngine.Core.Geodesy;
+using WorldEngine.Core.Geometry;
 using WorldEngine.Core.Import;
 using WorldEngine.Core.Providers.Copernicus;
 using WorldEngine.Core.Providers.Networking;
@@ -19,9 +21,13 @@ namespace WorldEngine.Core.Tests
             int checks = 0;
             checks += SmoothingCalmsNoisyGround();
             checks += SmoothingKeepsFlatGroundFlat();
+            checks += LightSmoothingKeepsLowEmbankments();
+            checks += LightSmoothingCalmsAnIsolatedSpikeOnSteepGround();
+            checks += await DavisLightSmoothingKeepsLeveeCrests();
             checks += await DavisSurroundingsJoinThePlayableSquareWithoutAStep();
             checks += await LowerInlandSurroundingsAreNotFlattened();
             checks += await FailedSurroundingsDownloadKeepsThePlayableTerrain();
+            checks += await EmptyUsgsCatalogFallsBackToCopernicus();
             checks += await SanFranciscoSurroundingsHoldTheOceanAndTheEastBayHills();
             Console.WriteLine("Surroundings and smoothing tests: PASS (" + checks + " checks)");
             return checks;
@@ -63,6 +69,76 @@ namespace WorldEngine.Core.Tests
                         Check(smoothed[row, column] == 12.3f, level + " smoothing keeps flat ground exactly flat");
             }
             return 2;
+        }
+
+        private static int LightSmoothingKeepsLowEmbankments()
+        {
+            const int size = 128;
+            var heights = new float[size * size];
+            for (int row = 0; row < size; row++)
+                for (int column = 0; column < size; column++)
+                    heights[row * size + column] = Math.Abs(column - size / 2) <= 3 ? 11.8f : 10f;
+            var source = new TerrainGrid(size, size, 3.5d, heights);
+
+            TerrainGrid light = TerrainSmoothing.Apply(source, Smoothing.Light, 1.75d);
+
+            double relief = light[size / 2, size / 2] - light[size / 2, size / 4];
+            Check(relief >= 0.9d, "Light keeps at least half of a low embankment: " + relief + " m");
+            return 1;
+        }
+
+        private static int LightSmoothingCalmsAnIsolatedSpikeOnSteepGround()
+        {
+            const int size = 128;
+            const int centre = size / 2;
+            var heights = new float[size * size];
+            for (int row = 0; row < size; row++)
+                for (int column = 0; column < size; column++)
+                    heights[row * size + column] = column * 1.2f;
+            heights[centre * size + centre] += 8f;
+
+            TerrainGrid light = TerrainSmoothing.Apply(new TerrainGrid(size, size, 3.5d, heights), Smoothing.Light, 1.75d);
+            double excess = light[centre, centre] - (light[centre, centre - 1] + light[centre, centre + 1]) / 2d;
+            Check(Math.Abs(excess) < 0.01d, "Light removes an isolated spike on a steep slope: " + excess + " m left");
+            return 1;
+        }
+
+        private static async Task<int> DavisLightSmoothingKeepsLeveeCrests()
+        {
+            TestPlace place = TestPlaces.Davis;
+            ISourceData? recorded = TestPlaces.OpenRecording(place);
+            if (recorded == null) return 0;
+
+            async Task<TerrainPlan> Plan(Smoothing smoothing)
+            {
+                var request = new ImportRequest(place.Latitude, place.Longitude, new[] { Layer.Terrain }, place.MapSizeMetres, smoothing: smoothing);
+                ImportResult result = await ImportPlanner.PlanAsync(request, recorded, null, CancellationToken.None);
+                return result.Plan.Terrain ?? throw new Exception("Davis terrain plan is missing.");
+            }
+
+            TerrainPlan source = await Plan(Smoothing.Off);
+            TerrainPlan light = await Plan(Smoothing.Light);
+            var context = MapCoordinateContext.CreateSquare(new Wgs84Coordinate(place.Latitude, place.Longitude), place.MapSizeMetres);
+            // East-west levee tracks 8699623 and 8705521. Each north-south profile has its own field reference.
+            foreach (var crest in new[] { new Wgs84Coordinate(38.5189792, -121.765), new Wgs84Coordinate(38.5183066, -121.740) })
+            {
+                var point = context.RealToCS2(crest);
+                double spacing = source.GridSpacingMetres;
+                double half = spacing * (source.Resolution - 1) / 2d;
+                int column = (int)Math.Round((point.X + half) / spacing);
+                int row = (int)Math.Round((half - point.Z) / spacing);
+                int crestRow = Enumerable.Range(row - 4, 9).OrderByDescending(r => source.HeightMetres(r, column)).First();
+
+                double Relief(TerrainPlan terrain) => terrain.HeightMetres(crestRow, column)
+                    - Enumerable.Range(12, 6).Average(i => (terrain.HeightMetres(row - i, column) + terrain.HeightMetres(row + i, column)) / 2d);
+                double sourceRelief = Relief(source), keptRelief = Relief(light);
+                Check(sourceRelief > 0.5d && keptRelief >= 0.4d * sourceRelief,
+                    $"Davis Light retains the mapped levee's relief: {sourceRelief:F2} m source, {keptRelief:F2} m kept");
+            }
+
+            TerrainPlan replay = await Plan(Smoothing.Light);
+            Check(light.HeightsR16.AsSpan().SequenceEqual(replay.HeightsR16), "Davis Light plans the same heightmap on repeated recordings");
+            return 3;
         }
 
         private static async Task<int> DavisSurroundingsJoinThePlayableSquareWithoutAStep()
@@ -252,6 +328,43 @@ namespace WorldEngine.Core.Tests
         private static void Check(bool condition, string what)
         {
             if (!condition) throw new Exception("Check failed: " + what);
+        }
+
+        private static async Task<int> EmptyUsgsCatalogFallsBackToCopernicus()
+        {
+            // Issue #7: Furano, Japan lies inside the 3DEP policy box, but the service holds nothing there: its catalog is
+            // empty and its tiles are 0 without a no-data tag, so the map came out flat at sea level.
+            ISourceData? recorded = OpenDavis("Davis empty 3DEP catalog");
+            if (recorded == null) return 0;
+
+            var request = new ImportRequest(TestPlaces.Davis.Latitude, TestPlaces.Davis.Longitude, new[] { Layer.Terrain }, TestPlaces.Davis.MapSizeMetres,
+                surroundingsSizeMetres: TestPlaces.SurroundingsSizeMetres(TestPlaces.Davis));
+            var source = new EmptyUsgs(recorded);
+            ImportResult result = await ImportPlanner.PlanAsync(request, source, null, CancellationToken.None);
+
+            ReportEntry elevation = result.Report.Layers.Single(l => l.Layer == Layer.Terrain).Entries.First(e => e.Feature == "Elevation");
+            Check(elevation.Reason.StartsWith("Copernicus", StringComparison.Ordinal), "an empty 3DEP catalog leaves the elevation to Copernicus: " + elevation.Reason);
+            Check(source.UsgsTiles == 0, "no 3DEP tile is downloaded when its catalog lists nothing under the map");
+            return 2;
+        }
+
+        /// <summary>The Davis recording with an empty 3DEP catalog, as the service answers for ground it holds nothing for.</summary>
+        private sealed class EmptyUsgs : ISourceData
+        {
+            private readonly ISourceData _inner;
+            public int UsgsTiles;
+            public EmptyUsgs(ISourceData inner) { _inner = inner; }
+
+            public Task<SourceResponse> FetchAsync(DownloadRequestSpec request, CancellationToken token)
+            {
+                if (request.Identity.Provider.DatasetId.Value == "3dep-dynamic")
+                {
+                    if (request.Identity.StableResourceIdentity == "3dep-dynamic-catalog")
+                        return Task.FromResult(SourceResponse.Content(() => new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"features\":[]}"))));
+                    Interlocked.Increment(ref UsgsTiles);
+                }
+                return _inner.FetchAsync(request, token);
+            }
         }
 
         /// <summary>The Davis recording with every Copernicus GLO-90 download failing.</summary>

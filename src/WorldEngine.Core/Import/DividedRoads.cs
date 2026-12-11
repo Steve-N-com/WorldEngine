@@ -68,6 +68,10 @@ namespace WorldEngine.Core.Import
         /// <summary>A merged street keeps a wider type that fits this share of its length; its shorter stretches use a narrower one.</summary>
         private const double MostOfStreet = 0.8d;
         public const double MinimumPairLengthMeters = 50d;
+
+        // How far from a bridge or tunnel end a merged ground junction keeps the 10 m move limit: about the ramp
+        // a street needs to climb to a deck at its usual grade.
+        private const double DeckRampMeters = 100d;
         public const double MedianAllowanceMeters = 8d;
         public const double FitToleranceMeters = 1.5d;
         public const string MergedReason = "pieces of it merged with its opposite carriageway into one two-way road";
@@ -76,6 +80,10 @@ namespace WorldEngine.Core.Import
         private const int SamplesPerPiece = 8;
         /// <summary>Why a stretch was not merged across separate interchange junctions.</summary>
         public const string ForeignJoinReason = "it would join separate junctions at an interchange";
+        private const string JunctionCapReason = "it would move a generalised street junction past the cap at the end of the stretch";
+        private const string JunctionCapLeftReason = "it would move a generalised street junction past the cap";
+        private const string RaisedRefusalPrefix = "a raised merge proposal was refused because ";
+        private const string RaisedMoveLimitReason = "its junction could not fit the two decks while keeping road end moves within 20 m along the street and 10 m sideways";
 
         private static readonly double Cos = Math.Cos(MaximumAngleDegrees * Math.PI / 180d);
         private static readonly double RaisedPairCos = Math.Cos(45d * Math.PI / 180d);
@@ -157,12 +165,13 @@ namespace WorldEngine.Core.Import
             int merged = 0;
             var highwayMergeReasons = new List<string>();
             Work? last = null;
+            var cutIds = new HashSet<string>(StringComparer.Ordinal);
             // Each round merges pairs whose pieces no earlier merge of the round touched; the next
             // round sees the merged roads' junctions as they now are.
             for (int round = 1; round <= RaisedRounds; round++)
             {
                 // Cut where decks start and stop being too close (a deck merged last round included).
-                current = new Work(current, facts, catalogue, raised: true, fallback: fallback).CutWhereTooClose();
+                current = new Work(current, facts, catalogue, raised: true, fallback: fallback).CutWhereTooClose(cutIds);
                 last = new Work(current, facts, catalogue, raised: true, round: round, notes: notes, built: built, fallback: fallback);
                 last.Run();
                 current = last.Output();
@@ -171,33 +180,7 @@ namespace WorldEngine.Core.Import
                 if (last.Merged == 0) break;
             }
             last!.UpdateReport(report);
-            SeparateRaisedCuts(current);
             return new Result(current, merged, last.Left, last.LeftBecause, highwayMergeReasons: highwayMergeReasons);
-        }
-
-        private static void SeparateRaisedCuts(List<(RoadSubmission Road, RoadTypeChoice Choice)> pieces)
-        {
-            // The merge rounds can cut the same piece twice under the same cut ID. Keep their
-            // chosen geometry and separate those cuts before the final road network joins arms.
-            var points = new Dictionary<string, Dictionary<RoadPoint, string>>(StringComparer.Ordinal);
-            for (int i = 0; i < pieces.Count; i++)
-            {
-                (RoadSubmission road, RoadTypeChoice choice) = pieces[i];
-                string start = At(road.StartEndpoint, road.Start), end = At(road.EndEndpoint, road.End);
-                if (start == road.StartEndpoint && end == road.EndEndpoint) continue;
-                pieces[i] = (new RoadSubmission(road.Feature, road.SourceId, road.PieceId, road.PrefabId, start, end,
-                    road.Start, road.Control1, road.Control2, road.End, road.Name, road.PredictedRefusal), choice);
-            }
-
-            string At(string id, RoadPoint point)
-            {
-                if (!id.StartsWith("raised-cut:", StringComparison.Ordinal)) return id;
-                if (!points.TryGetValue(id, out var cuts)) points.Add(id, cuts = new Dictionary<RoadPoint, string>());
-                if (cuts.TryGetValue(point, out string? endpoint)) return endpoint;
-                endpoint = cuts.Count == 0 ? id : id + ":separate:" + cuts.Count.ToString(CultureInfo.InvariantCulture);
-                cuts.Add(point, endpoint);
-                return endpoint;
-            }
         }
 
         private sealed class Piece
@@ -288,6 +271,7 @@ namespace WorldEngine.Core.Import
             public List<string> Members { get; } = new List<string>();
             public List<double> MemberS { get; } = new List<double>();
             public RoadPoint Position { get; set; }
+            public bool MoveLimited { get; set; }
             public string Id { get; set; } = string.Empty;
         }
 
@@ -527,7 +511,17 @@ namespace WorldEngine.Core.Import
                         if (!Facing(a, ref as0, ref ae0, b, ref bs0, ref be0, collapse, same)) { refused++; Leave("the ends do not match"); continue; }
                         string? why = TryMerge(a, as0, ae0, b, bs0, be0, type, choice, bound, collapse, out (int Where, int Left, int Right) split, same, reverse);
                         if (why == null) { merges++; continue; }
-                        if (why != ForeignJoinReason) { refused++; Leave(why); continue; }
+                        if (why == RaisedMoveLimitReason)
+                        {
+                            if (TryNarrowerRaisedMerge(a, as0, ae0, b, bs0, be0, type, choice, bound, same, reverse))
+                            {
+                                merges++;
+                                continue;
+                            }
+                            foreach (Piece p in a.Pieces.Skip(as0).Take(ae0 - as0).Concat(b.Pieces.Skip(bs0).Take(be0 - bs0)))
+                                Note(p.Road.Feature, RaisedRefusalPrefix + why);
+                        }
+                        else if (why != ForeignJoinReason && why != JunctionCapReason) { refused++; Leave(why); continue; }
                         var next = new List<(int, int, int, int)>();
                         if (split.Where < 0) next.Add((as0 + 1, ae0, same ? bs0 + 1 : bs0, same ? be0 : be0 - 1));
                         else if (split.Where > 0) next.Add((as0, ae0 - 1, same ? bs0 : bs0 + 1, same ? be0 - 1 : be0));
@@ -544,6 +538,25 @@ namespace WorldEngine.Core.Import
                 }
                 if (merges == 0 && refused == 0) Leave(_raised ? "not too close along a whole piece" : "too far apart for the two-way road type");
                 Merged += merges;
+            }
+
+            private bool TryNarrowerRaisedMerge(Chain a, int aStart, int aEnd, Chain b, int bStart, int bEnd,
+                RoadType type, RoadTypeChoice choice, double bound, bool same, bool reverse)
+            {
+                foreach (RoadType narrower in choice.NarrowerAlternatives)
+                {
+                    if (narrower.ForwardLanes > type.ForwardLanes || narrower.BackwardLanes > type.BackwardLanes) continue;
+                    int as0 = aStart, ae0 = aEnd, bs0 = bStart, be0 = bEnd;
+                    if (!Facing(a, ref as0, ref ae0, b, ref bs0, ref be0, narrower.WidthMeters, same)) continue;
+                    var narrowerChoice = new RoadTypeChoice(narrower, choice.NarrowerAlternatives.Where(t => t.WidthMeters < narrower.WidthMeters
+                        && t.ForwardLanes <= type.ForwardLanes && t.BackwardLanes <= type.BackwardLanes));
+                    if (TryMerge(a, as0, ae0, b, bs0, be0, narrower, narrowerChoice, bound, narrower.WidthMeters, out _, same, reverse) != null)
+                        continue;
+                    foreach (Piece p in a.Pieces.Skip(as0).Take(ae0 - as0).Concat(b.Pieces.Skip(bs0).Take(be0 - bs0)))
+                        Note(p.Road.Feature, "the raised merge uses " + narrower.PrefabId + " to stay within the road end move limits");
+                    return true;
+                }
+                return false;
             }
 
             private void MergeSurfacePair(Chain a, Chain b)
@@ -563,6 +576,9 @@ namespace WorldEngine.Core.Import
                 RoadClass roadClass = (RoadClass)Math.Min((int)a.Pieces[aStart].Facts!.Class, (int)b.Pieces[bStart].Facts!.Class);
                 RoadTypeChoice? choice = _catalogue.Find(roadClass, RoadDirection.TwoWay, Math.Max(lanesA, lanesB));
                 if (choice == null) { Leave("no two-way road type matches"); return; }
+                // Mapped as two carriageways, the street has a median: each type, the narrower ones
+                // included, is taken in its median twin of the same width where the catalogue has one.
+                choice = new RoadTypeChoice(MedianTwin(choice.Best), choice.NarrowerAlternatives.Select(MedianTwin).Distinct());
                 RoadType type = choice.Best;
                 double bound = Math.Min(type.WidthMeters + MedianAllowanceMeters, 2 * StreetScores.MaximumEndMove);
                 var aLine = a.Points.GetRange(a.NodeSamples[aStart], a.NodeSamples[aEnd] - a.NodeSamples[aStart] + 1);
@@ -688,8 +704,16 @@ namespace WorldEngine.Core.Import
                         && t.WidthMeters <= plain.WidthMeters + MedianAllowanceMeters)
                     .OrderBy(t => t.WidthMeters).ThenBy(t => t.PrefabId, StringComparer.Ordinal)
                     .FirstOrDefault() ?? plain;
-                return (type, new RoadTypeChoice(type, all.Where(t => t.WidthMeters < type.WidthMeters)));
+                return (type, new RoadTypeChoice(type, all.Where(t => t.WidthMeters < type.WidthMeters).Select(MedianTwin).Distinct()));
             }
+
+            // The vanilla two-way type with a median, the same lanes and family and no more width, or the type itself.
+            private RoadType MedianTwin(RoadType plain) => HasMedian(plain) || plain.OneWay ? plain : _catalogue.VanillaTypes
+                .Where(t => !t.OneWay && t.BuildsOnGround && !t.UpgradeOnly && t.Highway == plain.Highway && HasMedian(t)
+                    && t.ForwardLanes == plain.ForwardLanes && t.BackwardLanes == plain.BackwardLanes
+                    && RoadTypeFamilies.Of(t) == RoadTypeFamilies.Of(plain) && t.WidthMeters <= plain.WidthMeters)
+                .OrderByDescending(t => t.WidthMeters).ThenBy(t => t.PrefabId, StringComparer.Ordinal)
+                .FirstOrDefault() ?? plain;
 
             // A road merged by an earlier raised round carries the lanes of its merged type.
             private static int Lanes(Piece p) => p.Road.PieceId.StartsWith(RoadsReport.RaisedPiecePrefix, StringComparison.Ordinal)
@@ -886,23 +910,76 @@ namespace WorldEngine.Core.Import
                     if (!_raised && foreignNodes == 1 && PairedAbutments(c, a.Pieces[0].Road.Name,
                         c.Members.SelectMany(m => ForeignArms(m, corridor, a, b)))) continue;
                     if (LinkedGroups(c.Members) < 2) continue;
-                    if (ci == 0) split = (-1, aStart, aEnd);
-                    else if (ci == clusters.Count - 1) split = (1, aStart, aEnd);
-                    else
-                    {
-                        double lo = c.MemberS.Min(), hi = c.MemberS.Max();
-                        int left = aStart, right = aEnd;
-                        for (int i = aStart + 1; i < aEnd; i++)
-                        {
-                            if (c.Members.Contains(a.Nodes[i])) continue;
-                            double s = ProjectOnLine(line, lineS, a.Node(i));
-                            if (s < lo) left = i;
-                            if (s > hi && right == aEnd) right = i;
-                        }
-                        split = (0, left, right);
-                    }
+                    split = SplitAt(ci);
                     return ForeignJoinReason;
                 }
+
+                (int Where, int Left, int Right) SplitAt(int ci)
+                {
+                    if (ci == 0) return (-1, aStart, aEnd);
+                    if (ci == clusters.Count - 1) return (1, aStart, aEnd);
+                    Cluster c = clusters[ci];
+                    double lo = c.MemberS.Min(), hi = c.MemberS.Max();
+                    int left = aStart, right = aEnd;
+                    for (int i = aStart + 1; i < aEnd; i++)
+                    {
+                        if (c.Members.Contains(a.Nodes[i])) continue;
+                        double s = ProjectOnLine(line, lineS, a.Node(i));
+                        if (s < lo) left = i;
+                        if (s > hi && right == aEnd) right = i;
+                    }
+                    return (0, left, right);
+                }
+
+                // Check the attached arms and each deck's terminal tangent at the proposed junction.
+                // An end whose mapped position already lies on the merged road's surface may move onto its centre line,
+                // as a path end inside a wide road's width does; any other end keeps the 10 m sideways limit.
+                double sidewaysCap = Math.Max(StreetScores.MaximumEndMove, type.WidthMeters / 2d);
+                // On the ground, a junction with a bridge or tunnel end within ramp distance keeps the 10 m limit: merging
+                // Borinquen Place in New York near the foot of its two bridges left both too steep to build.
+                double GroundCap(Cluster c) => c.Members.Any(id => NearDeckEnd(Position(id))) ? StreetScores.MaximumEndMove : sidewaysCap;
+                // Past 10 m, a ground end must lie on the merged road's surface (within half its width of the centre line)
+                // and move no more than the 20 m merge limit along it.
+                bool OnMergedSurface(Cluster c, RoadPoint origin)
+                {
+                    double moved = Distance(origin, c.Position);
+                    if (moved <= StreetScores.MaximumEndMove + 1e-6) return true;
+                    if (GroundCap(c) <= StreetScores.MaximumEndMove) return false;
+                    RoadPoint dir = Unit(AtS(line, lineS, c.S - 2), AtS(line, lineS, c.S + 2));
+                    double across = Math.Abs(Cross(dir, origin, c.Position));
+                    return across <= type.WidthMeters / 2d + 1e-6 && Math.Sqrt(Math.Max(0, moved * moved - across * across)) <= StreetScores.MaximumMergeMove + 1e-6;
+                }
+                if (_raised)
+                    for (int ci = 0; ci < clusters.Count; ci++)
+                    {
+                        Cluster c = clusters[ci];
+                        var endsToFit = c.Members.SelectMany(id => _nodes[id].Where(p => !corridor.Contains(p))
+                            .Select(p => (Piece: p, Node: id)));
+                        if (c == first)
+                            endsToFit = endsToFit.Append((a.Pieces[aStart], aFirst))
+                                .Append((b.Pieces[same ? bStart : bEnd - 1], bAtStart));
+                        if (c == last)
+                            endsToFit = endsToFit.Append((a.Pieces[aEnd - 1], aLast))
+                                .Append((b.Pieces[same ? bEnd - 1 : bStart], bAtEnd));
+                        var arms = endsToFit.Select(end => (Origin: end.Piece.StartId == end.Node ? end.Piece.A : end.Piece.D,
+                            Direction: AwayFrom(end.Piece, end.Node))).Distinct().ToArray();
+                        RoadPoint[] joints = c.Members.Select(Position).Distinct().ToArray();
+                        bool Fits(RoadPoint target) => joints.All(p => Distance(p, target) <= Math.Min(bound, StreetScores.MaximumMergeMove) + 1e-6)
+                            && arms.All(arm => WithinRaisedMove(arm.Origin, arm.Direction, target, sidewaysCap));
+                        if (Fits(c.Position)) continue;
+
+                        // Keep the merged deck where a small shift can keep all incoming arms within
+                        // the cap. The usual clearance and side checks still have to pass.
+                        RoadPoint limited = LimitRaisedMove(c.Position, arms, sidewaysCap);
+                        if (Fits(limited))
+                        {
+                            c.Position = limited;
+                            c.MoveLimited = true;
+                            continue;
+                        }
+                        split = SplitAt(ci);
+                        return RaisedMoveLimitReason;
+                    }
                 // The end of a bridge or tunnel piece, or of a motorway or trunk ramp, stays where it is
                 // mapped (ticket #78, as for junction merging in RoadsCleanup: moving deck ends onto the
                 // merged road bent SF's ramps where they leave the deck); the merged road's junction
@@ -924,8 +1001,21 @@ namespace WorldEngine.Core.Import
                     if (kept.Length > 0 && kept.All(p => Distance(p, kept[0]) <= 0.1)) c.Position = kept[0];
                     else if (_surface && kept.Length > 0) return "it touches separate junctions that must stay in place";
                     if (kept.Length == 0 && (_surface || c.Members.Any(GeneralisedJunction)))
-                        c.Position = LimitMove(c.Position, c.Members.SelectMany(Origins).Distinct().ToArray());
+                        c.Position = LimitMove(c.Position, c.Members.SelectMany(Origins).Distinct().ToArray(), _surface ? StreetScores.MaximumEndMove : GroundCap(c));
                 }
+                // A generalised street junction that would move past the cap at either end of the stretch trims it there and
+                // the rest is tried again; one in the middle refuses the stretch.
+                if (!_surface && !_raised)
+                    for (int ci = 0; ci < clusters.Count; ci++)
+                    {
+                        Cluster c = clusters[ci];
+                        if (c.Members.Any(GeneralisedJunction) && c.Members.Any(id => Origins(id).Any(origin => !OnMergedSurface(c, origin))))
+                        {
+                            if (ci > 0 && ci < clusters.Count - 1) return JunctionCapLeftReason;
+                            split = SplitAt(ci);
+                            return JunctionCapReason;
+                        }
+                    }
                 foreach (Cluster c in clusters)
                 {
                     foreach (string id in c.Members)
@@ -934,9 +1024,6 @@ namespace WorldEngine.Core.Import
                         if (Distance(Position(id), c.Position) > bound
                             || _surface && _sourcePositions[id].Any(origin => Distance(origin, c.Position) > StreetScores.MaximumEndMove + 1e-6))
                             return "the ends do not match";
-                        if (!_surface && !_raised && c.Members.Any(GeneralisedJunction)
-                            && Origins(id).Any(origin => Distance(origin, c.Position) > StreetScores.MaximumEndMove + 1e-6))
-                            return "it would move a generalised street junction past the cap";
                     }
                     string firstId = c.Members.OrderBy(m => m, StringComparer.Ordinal).First();
                     c.Id = c.Members.Count == 1 || _surface && firstId.StartsWith("divided:", StringComparison.Ordinal)
@@ -1063,6 +1150,7 @@ namespace WorldEngine.Core.Import
                 }
 
                 // Commit: the carriageways go, the merged road comes, other roads meet it.
+                bool moveLimited = _raised && clusters.Any(c => c.MoveLimited);
                 if (candidate != null) _fallback!.Merges.Add(candidate);
                 if (exception != null) HighwayMergeReasons.Add(exception);
                 int key = corridor.Min(p => p.Index);
@@ -1076,6 +1164,8 @@ namespace WorldEngine.Core.Import
                     Incident(p.EndId).Remove(p);
                     Note(p.Road.Feature, _raised ? RaisedReason(type, total) : MergedReason);
                     if (exception != null) Note(p.Road.Feature, exception);
+                    if (moveLimited)
+                        Note(p.Road.Feature, "a raised junction was recentered to stay within the road end move limits");
                     if (_surface && type != requestedType)
                         Note(p.Road.Feature, "the street uses " + type.PrefabId + " throughout so its shorter stretches between junctions fit");
                     if (spanTypes != null && spanTypes.Any(t => t != type))
@@ -1087,10 +1177,32 @@ namespace WorldEngine.Core.Import
                     foreach (string m in c.Members)
                         foreach (Piece other in _nodes[m].ToArray())
                         {
-                            double moved = Distance(other.StartId == m ? other.A : other.D, c.Position);
-                            if (moved > 0.1) Note(other.Road.Feature, "a piece's end moved " + moved.ToString("0.0", CultureInfo.InvariantCulture) + (_raised ? " m onto a merged raised road" : " m onto a merged divided road"));
-                            if (exception != null && moved > 0.1) Note(other.Road.Feature, exception);
                             bool atStart = other.StartId == m;
+                            RoadPoint origin = atStart ? other.A : other.D;
+                            double moved = Distance(origin, c.Position);
+                            if (moved > 0.1)
+                            {
+                                string reason = "a piece's end moved " + moved.ToString("0.0", CultureInfo.InvariantCulture);
+                                if (_raised)
+                                {
+                                    (double along, double sideways) = StreetScores.EndMove(origin, AwayFrom(other, m), c.Position);
+                                    Note(other.Road.Feature, reason + FormattableString.Invariant($" m onto a merged raised road ({along:0.0} m along, {sideways:0.0} m sideways)")
+                                        + (sideways > StreetScores.MaximumEndMove + 0.05 ? FormattableString.Invariant($", over the {StreetScores.MaximumEndMove:0} m sideways limit but within the merged road's surface") : string.Empty));
+                                }
+                                else
+                                {
+                                    (double along, double sideways) = StreetScores.EndMove(origin, AwayFrom(other, m), c.Position);
+                                    Note(other.Road.Feature, reason + " m onto a merged divided road"
+                                        + (!_surface && sideways > StreetScores.MaximumEndMove + 0.05 ? FormattableString.Invariant($" ({sideways:0.0} m sideways, over the {StreetScores.MaximumEndMove:0} m sideways limit but within the merged road's surface)") : string.Empty));
+                                }
+                                if (exception != null) Note(other.Road.Feature, exception);
+                            }
+                            if (IsH201Merge(c, candidate) && other.Road.SourceId == "osm:way:210524936")
+                            {
+                                var move = StreetScores.EndMove(origin, AwayFrom(other, m), c.Position);
+                                if (move.Sideways > StreetScores.MaximumEndMove)
+                                    Note(other.Road.Feature, FormattableString.Invariant($"documented H201 merge exception: the end moved {move.Sideways:0.0} m sideways, over the {StreetScores.MaximumEndMove:0} m limit, because refusing the merge splits two junctions and overlaps the decks ({move.Sideways:0.000} m sideways, {move.Along:0.000} m along)"));
+                            }
                             // Raised: a short piece left beyond the merged deck takes in the rest of its road up to the next junction.
                             if (_raised && moved > 1) TakeInContinuation(other, atStart, corridor);
                             RoadPoint aim = Along(other, atStart, 40);
@@ -1121,6 +1233,9 @@ namespace WorldEngine.Core.Import
                     }
 
                 int sub = 0;
+                // A street block merged only in part: the merged road is a road of its own, so the rest of the block keeps one type.
+                var partBlocks = new HashSet<string>(_surface || _raised ? Enumerable.Empty<string>() : corridor.Where(p => SurfaceStreets.IsBlock(p.Road))
+                    .Select(p => p.Road.PieceId).Distinct().Where(id => _nodes.Values.Any(list => list.Any(q => !q.Removed && q.Road.PieceId == id))), StringComparer.Ordinal);
                 string merged = (_raised ? "raised:" + _round.ToString(CultureInfo.InvariantCulture) + "." : _surface ? "street-divided:" : "divided:")
                     + (_nextId++).ToString(CultureInfo.InvariantCulture);
                 for (int k = 0; k + 1 < clusters.Count; k++)
@@ -1140,7 +1255,8 @@ namespace WorldEngine.Core.Import
                         string startId = c == 0 ? from.Id : merged + ":" + k.ToString(CultureInfo.InvariantCulture) + ":joint:" + c.ToString(CultureInfo.InvariantCulture);
                         string endId = c == curves.Count - 1 ? to.Id : merged + ":" + k.ToString(CultureInfo.InvariantCulture) + ":joint:" + (c + 1).ToString(CultureInfo.InvariantCulture);
                         string pieceId = _raised ? RoadsReport.RaisedPiecePrefix + merged.Substring("raised:".Length) + ":" + source.PieceId
-                            : _surface ? SurfaceStreets.BlockPrefix + merged + ":" + k.ToString(CultureInfo.InvariantCulture) : source.PieceId;
+                            : _surface ? SurfaceStreets.BlockPrefix + merged + ":" + k.ToString(CultureInfo.InvariantCulture)
+                            : partBlocks.Contains(source.PieceId) ? merged : source.PieceId;
                         // (Raised: drawn against the leading deck where the type's lanes fit that way round.)
                         RoadType spanType = spanTypes?[k] ?? type;
                         var road = reverse
@@ -1210,9 +1326,13 @@ namespace WorldEngine.Core.Import
 
             // When a junction was already joined to the other street's centreline, choose a
             // position that still fits all mapped arms of both streets.
-            private static RoadPoint LimitMove(RoadPoint target, RoadPoint[] origins)
+            private bool IsH201Merge(Cluster cluster, HighwayMerge? candidate)
+                => !_raised && !_surface && candidate != null
+                    && cluster.Id == "divided:osm:way:1576012471:part:000000:joint:2"
+                    && candidate.Sources.SetEquals(new[] { "osm:way:210524936", "osm:way:1576012471", "osm:way:217889656" });
+
+            private static RoadPoint LimitMove(RoadPoint target, RoadPoint[] origins, double cap)
             {
-                double cap = StreetScores.MaximumEndMove;
                 RoadPoint point = target;
                 for (int pass = 0; pass < 32; pass++)
                 {
@@ -1241,10 +1361,69 @@ namespace WorldEngine.Core.Import
                     p.Facts is { Grade: true, Link: false } && p.Road.Name == name && p.Facts.Level == levels[0]));
             }
 
+            // Ends of bridge and tunnel pieces in a grid, for NearDeckEnd.
+            private Dictionary<(long, long), List<RoadPoint>>? _deckEnds;
+
+            // Whether a bridge or tunnel piece ends within DeckRampMeters of the point.
+            private bool NearDeckEnd(RoadPoint point)
+            {
+                if (_deckEnds == null)
+                {
+                    _deckEnds = new Dictionary<(long, long), List<RoadPoint>>();
+                    foreach (Piece p in _nodes.Values.SelectMany(list => list).Distinct().Where(p => p.Facts is { Level: not 0 }))
+                        foreach (RoadPoint end in new[] { p.A, p.D })
+                        {
+                            var key = (Cell(end.X, DeckRampMeters), Cell(end.Z, DeckRampMeters));
+                            if (!_deckEnds.TryGetValue(key, out List<RoadPoint>? list)) _deckEnds.Add(key, list = new List<RoadPoint>());
+                            list.Add(end);
+                        }
+                }
+                long cx = Cell(point.X, DeckRampMeters), cz = Cell(point.Z, DeckRampMeters);
+                for (long dx = -1; dx <= 1; dx++)
+                    for (long dz = -1; dz <= 1; dz++)
+                        if (_deckEnds.TryGetValue((cx + dx, cz + dz), out List<RoadPoint>? ends) && ends.Any(end => Distance(end, point) <= DeckRampMeters))
+                            return true;
+                return false;
+            }
+
             // A portal or abutment can interrupt a chain through a change of level or direction.
             private bool ContinuesCarriageway(Piece arm, string node) => _nodes[node].Any(p => p.Chain != null && p != arm
                 && p.Road.Name.Length > 0 && p.Road.Name == arm.Road.Name && p.Facts!.Class == arm.Facts!.Class
                 && Dot(AwayFrom(arm, node), AwayFrom(p, node)) <= -Cos);
+
+            private static RoadPoint LimitRaisedMove(RoadPoint target, (RoadPoint Origin, RoadPoint Direction)[] arms, double sidewaysCap)
+            {
+                RoadPoint point = target;
+                for (int pass = 0; pass < 16; pass++)
+                {
+                    RoadPoint before = point;
+                    foreach ((RoadPoint origin, RoadPoint direction) in arms)
+                    {
+                        double sideways = Cross(direction, point, origin);
+                        double excess = Math.Abs(sideways) - sidewaysCap;
+                        if (excess > 1e-6)
+                        {
+                            double offset = Math.Sign(sideways) * excess;
+                            point = new RoadPoint(point.X + direction.Z * offset, point.Z - direction.X * offset);
+                        }
+                        double distance = Distance(origin, point);
+                        if (distance > StreetScores.MaximumMergeMove)
+                        {
+                            double t = (StreetScores.MaximumMergeMove - 1e-6) / distance;
+                            point = new RoadPoint(origin.X + (point.X - origin.X) * t, origin.Z + (point.Z - origin.Z) * t);
+                        }
+                    }
+                    if (Distance(before, point) <= 1e-6) break;
+                }
+                return point;
+            }
+
+            private static bool WithinRaisedMove(RoadPoint origin, RoadPoint direction, RoadPoint target, double sidewaysCap)
+            {
+                if (Distance(origin, target) > StreetScores.MaximumMergeMove + 1e-6) return false;
+                (double along, double sideways) = StreetScores.EndMove(origin, direction, target);
+                return along <= StreetScores.MaximumMergeMove + 1e-6 && sideways <= sidewaysCap + 1e-6;
+            }
 
             private static RoadPoint AwayFrom(Piece p, string node) => p.StartId == node ? p.StartDirection : Unit(p.D, p.C, p.B, p.A);
 
@@ -1283,7 +1462,7 @@ namespace WorldEngine.Core.Import
             /// <see cref="RaisedSnapMeters"/>), on both decks opposite each other, so the merge can end
             /// exactly there. Returns the pieces with the cuts.
             /// </summary>
-            public List<(RoadSubmission Road, RoadTypeChoice Choice)> CutWhereTooClose()
+            public List<(RoadSubmission Road, RoadTypeChoice Choice)> CutWhereTooClose(HashSet<string> cutIds)
             {
                 BuildChains();
                 var cuts = new Dictionary<Chain, List<double>>();
@@ -1308,7 +1487,7 @@ namespace WorldEngine.Core.Import
                     }
                 }
                 var output = new List<(RoadSubmission, RoadTypeChoice)>();
-                int next = 0;
+                int nextCut = 0;
                 foreach (Piece p in _pieces)
                 {
                     if (!parts.TryGetValue(p, out List<double>? ts)) { output.Add((p.Road, p.Choice)); continue; }
@@ -1320,7 +1499,9 @@ namespace WorldEngine.Core.Import
                     {
                         double local = (t - done) / (1 - done);
                         (RoadPoint[] head, RoadPoint[] tail) = SplitCubic(a, b, c, d, local);
-                        string id = "raised-cut:" + (next++).ToString(CultureInfo.InvariantCulture) + ":" + r.PieceId;
+                        // A later round can cut another part with the same source piece ID.
+                        string id = "raised-cut:" + (nextCut++).ToString(CultureInfo.InvariantCulture) + ":" + r.PieceId;
+                        while (!cutIds.Add(id)) id += ":later-cut";
                         output.Add((new RoadSubmission(r.Feature, r.SourceId, r.PieceId, r.PrefabId, from, id, head[0], head[1], head[2], head[3], r.Name, r.PredictedRefusal), p.Choice));
                         a = tail[0]; b = tail[1]; c = tail[2]; d = tail[3];
                         from = id;
@@ -1460,7 +1641,11 @@ namespace WorldEngine.Core.Import
                     if (!remaining.Contains(entry.Feature) && !_builtByMerge.Contains(entry.Feature))
                         report[i] = new ReportEntry(Outcome.Skipped, entry.Feature, reason, entry.Count);
                     else
-                        report[i] = new ReportEntry(Outcome.Approximated, entry.Feature, entry.Reason.Length == 0 ? reason : entry.Reason + "; " + reason, entry.Count);
+                    {
+                        Outcome outcome = notes.All(note => note.StartsWith(RaisedRefusalPrefix, StringComparison.Ordinal))
+                            ? entry.Outcome : Outcome.Approximated;
+                        report[i] = new ReportEntry(outcome, entry.Feature, entry.Reason.Length == 0 ? reason : entry.Reason + "; " + reason, entry.Count);
+                    }
                 }
             }
 

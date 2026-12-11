@@ -21,6 +21,10 @@ namespace WorldEngine.Core.Import
         /// <summary>The path pieces in submission order, with retry parts like roads. Prefabs are path types or, for pedestrian streets, road types.</summary>
         public RoadsPlan Network { get; }
 
+        // The topology compiler includes nearby roads for path connections; these are only the selected paths.
+        internal (Transport.Topology.CanonicalTransportGraph Graph, Geometry.MapCoordinateContext Context,
+            IReadOnlyList<Transport.Topology.TransportGraphEdge> Edges)? SourceTruth { get; set; }
+
         /// <summary>Path ends that join a road piece between its ends, one per endpoint id.</summary>
         public IReadOnlyList<PathAttachment> Attachments { get; }
     }

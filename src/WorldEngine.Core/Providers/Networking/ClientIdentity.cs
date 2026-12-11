@@ -8,7 +8,7 @@ namespace WorldEngine.Core.Providers.Networking
     public static class ClientIdentity
     {
         /// <summary>The mod's version, as in WorldEngine.Mod.csproj, ui/WorldEngine.UI/mod.json and the Mod's PublishConfiguration.xml.</summary>
-        public const string Version = "0.9.0-beta.3";
+        public const string Version = "0.9.0-beta.7";
 
         public const string UserAgent = "WorldEngine-CS2-mod/" + Version + " (Cities: Skylines II map importer)";
     }
