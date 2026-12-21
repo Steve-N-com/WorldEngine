@@ -114,7 +114,7 @@ namespace WorldEngine.Core.Trees
         private static readonly (string Part, TreeGenus Genus)[] Genera =
         {
             ("Palm", TreeGenus.Palm), ("Cactus", TreeGenus.Cactus), ("Saguaro", TreeGenus.Cactus), ("PricklyPear", TreeGenus.Cactus),
-            ("Agave", TreeGenus.Succulent), ("Yucca", TreeGenus.Succulent), ("Bamboo", TreeGenus.Bamboo),
+            ("Agave", TreeGenus.Succulent), ("Yucca", TreeGenus.Succulent), ("Joshua", TreeGenus.Succulent), ("Bamboo", TreeGenus.Bamboo),
             ("Gum", TreeGenus.Eucalyptus), ("Eucalyptus", TreeGenus.Eucalyptus), ("Fig", TreeGenus.Fig), ("Cabbage", TreeGenus.CabbageTree),
             ("Olive", TreeGenus.Olive), ("Cherry", TreeGenus.Cherry), ("Cypress", TreeGenus.Cypress), ("StonePine", TreeGenus.StonePine),
             ("Maple", TreeGenus.Maple),
@@ -138,7 +138,7 @@ namespace WorldEngine.Core.Trees
         {
             // Desert bushes (agave, barrel cactus, prickly pear) are told from the green and flowering ones: they belong to dry places only.
             if (kind == TreeClass.Bush)
-                return Has(name, "Cactus") || Has(name, "PricklyPear") ? TreeGenus.Cactus : Has(name, "Agave") || Has(name, "Yucca") ? TreeGenus.Succulent
+                return Has(name, "Cactus") || Has(name, "Saguaro") || Has(name, "PricklyPear") ? TreeGenus.Cactus : Has(name, "Agave") || Has(name, "Yucca") || Has(name, "Joshua") ? TreeGenus.Succulent
                     : Has(name, "Flower") ? TreeGenus.FlowerBush : TreeGenus.Bush;
             foreach ((string part, TreeGenus genus) in Genera)
                 if (Has(name, part)) return genus;

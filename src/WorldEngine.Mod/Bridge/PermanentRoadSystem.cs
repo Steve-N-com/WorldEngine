@@ -42,6 +42,7 @@ namespace WorldEngine.Mod.Bridge
         private readonly List<(int Frame, NativeArray<Entity> Definitions)> _live = new List<(int, NativeArray<Entity>)>();
         private EntityArchetype _archetype;
         private EntityQuery _edges;
+        private EntityQuery _trainEdges;
         private Stopwatch _clock = new Stopwatch();
         private (Bezier4x3 Curve, float2 Elevation)[]? _curves;
         private int _cursor, _perFrame, _frame, _settle, _noPrefab, _edgesBefore, _emitted;
@@ -66,6 +67,8 @@ namespace WorldEngine.Mod.Bridge
             base.OnCreate();
             _edges = GetEntityQuery(ComponentType.ReadOnly<Edge>(), ComponentType.ReadOnly<Road>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
             _allEdges = GetEntityQuery(ComponentType.ReadOnly<Edge>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+            _trainEdges = GetEntityQuery(ComponentType.ReadOnly<Edge>(), ComponentType.ReadOnly<TrainTrack>(),
+                ComponentType.ReadOnly<Curve>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
         }
 
         private string _what = "roads";
@@ -361,6 +364,7 @@ namespace WorldEngine.Mod.Bridge
                     }
                 }
                 JoinDiagnostic(built);
+                if (_along.ContainsKey("rail")) TrainDiagnostic();
                 Import.ImportLog.Write("permanent roads diag: " + built.Length + " edges; terrain more than 30 m under " + pits + " ground edges; odd geometry " + odd + "; shorter than 4 m " + shortEdges);
             }
             catch (Exception ex) { Import.ImportLog.Write("permanent roads diagnostic failed: " + ex); }
@@ -486,6 +490,28 @@ namespace WorldEngine.Mod.Bridge
             catch (Exception ex) { Import.ImportLog.Write("built roads table failed: " + ex.Message); }
             Import.ImportLog.Write("permanent roads dead ends: " + ends + " built ends with one edge; " + onRoad + " of them lie on another road's surface without a junction");
             foreach (string example in endExamples) Import.ImportLog.Write("permanent roads dead end example: " + example);
+        }
+
+        // Count only train edges at each actual node. A road at a level crossing cannot close
+        // a rail gap. Like built-roads.tsv this is a snapshot, never an instruction to snap ends.
+        private void TrainDiagnostic()
+        {
+            using NativeArray<Entity> built = _trainEdges.ToEntityArray(Allocator.Temp);
+            var degrees = new Dictionary<Entity, int>();
+            var text = new System.Text.StringBuilder("start\tend\tax\tay\taz\tdx\tdy\tdz\n");
+            foreach (Entity e in built)
+            {
+                Edge edge = EntityManager.GetComponentData<Edge>(e);
+                Bezier4x3 c = EntityManager.GetComponentData<Curve>(e).m_Bezier;
+                Count(edge.m_Start);
+                Count(edge.m_End);
+                text.Append(FormattableString.Invariant($"{edge.m_Start.Index}\t{edge.m_End.Index}\t{c.a.x:0.##}\t{c.a.y:0.##}\t{c.a.z:0.##}\t{c.d.x:0.##}\t{c.d.y:0.##}\t{c.d.z:0.##}\n"));
+            }
+            Import.ImportLog.Write("permanent rail: " + built.Length + " train edges on the map, " + degrees.Values.Count(d => d == 1)
+                + " ends including terminals and map edges, " + degrees.Values.Count(d => d >= 3) + " junctions");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(UnityEngine.Application.persistentDataPath, "WorldEngine", "built-trains.tsv"), text.ToString());
+
+            void Count(Entity node) => degrees[node] = degrees.TryGetValue(node, out int n) ? n + 1 : 1;
         }
 
         private static string ClassOf(string feature)

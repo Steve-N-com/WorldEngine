@@ -246,6 +246,9 @@ namespace WorldEngine.Core.Import
         /// <summary>Which road classes are built, of the roads the Detail level includes.</summary>
         public RoadClasses RoadClasses { get; set; } = RoadClasses.All;
 
+        /// <summary>The map's driving side. One-way streets retain their mapped direction.</summary>
+        public bool LeftHandTraffic { get; set; }
+
         /// <summary>
         /// Whether roads the game refuses as an invalid shape (its outline folds back on itself seen
         /// from above) are built anyway in the Mod's second pass and reported forced. On by default;
@@ -332,6 +335,9 @@ namespace WorldEngine.Core.Import
         /// The Mod writes them to the Import progress log.
         /// </summary>
         public Action<string>? Log { get; set; }
+
+        /// <summary>Early count of road pieces for the time estimate, after the first road clean-up.</summary>
+        public Action<int>? PlanningRoadCount { get; set; }
 
         /// <summary>Tree spacing and the cap on the number of trees; Medium caps at about 500 thousand.</summary>
         public TreeDensity TreeDensity { get; set; } = TreeDensity.Medium;

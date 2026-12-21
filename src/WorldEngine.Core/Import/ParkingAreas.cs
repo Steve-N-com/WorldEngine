@@ -62,9 +62,21 @@ namespace WorldEngine.Core.Import
             Areas = areas; NotSurface = notSurface; NotClosed = open;
         }
 
-        public const int TrialLotLimit = 100;
-        public const int TrialStallLimit = 12_000;
-        public const int TrialStallsPerLotLimit = 1_500;
+        public const int DefaultLotLimit = 280;
+        public const int DefaultStallLimit = 96_000;
+        public const int DefaultStallsPerLotLimit = 1_500;
+
+        /// <summary>Ticket #125 measurement (experiments.txt "parkinglots=N", "parkingstalls=N", "parkingperlot=N"): the trial limits.</summary>
+        public static int TrialLotLimit = DefaultLotLimit, TrialStallLimit = DefaultStallLimit, TrialStallsPerLotLimit = DefaultStallsPerLotLimit;
+
+        /// <summary>Ticket #125 measurement (experiments.txt "parkingorder=smallest"): fill the budget with the smallest lots first.</summary>
+        public static bool SmallestFirst;
+
+        /// <summary>Puts the limits back to the defaults (each Import, before experiments.txt is read).</summary>
+        public static void ResetLimits()
+        {
+            TrialLotLimit = DefaultLotLimit; TrialStallLimit = DefaultStallLimit; TrialStallsPerLotLimit = DefaultStallsPerLotLimit; SmallestFirst = false;
+        }
 
         public IReadOnlyList<ParkingArea> Areas { get; }
         public IReadOnlyList<ParkingArea> TrialLots { get; private set; } = Array.Empty<ParkingArea>();
@@ -74,8 +86,9 @@ namespace WorldEngine.Core.Import
         // Use the same selection for the new aisle roads and the lots those roads serve.
         internal ParkingAreas LimitTrial()
         {
-            ParkingArea[] laid = Areas.Where(area => area.Layout.Skipped.Length == 0)
-                .OrderByDescending(area => area.Layout.Stalls.Count).ThenBy(area => area.WayId).ToArray();
+            IEnumerable<ParkingArea> usable = Areas.Where(area => area.Layout.Skipped.Length == 0);
+            ParkingArea[] laid = (SmallestFirst ? usable.OrderBy(area => area.Layout.Stalls.Count) : usable.OrderByDescending(area => area.Layout.Stalls.Count))
+                .ThenBy(area => area.WayId).ToArray();
             var selected = new List<ParkingArea>();
             int stalls = 0;
             foreach (ParkingArea area in laid)
@@ -89,6 +102,26 @@ namespace WorldEngine.Core.Import
             LayoutSkipped = Areas.Count - laid.Length;
             return new ParkingAreas(selected, 0, 0);
         }
+
+        // Saved separately from road outcomes so a parking lot never counts as a road.
+        internal const string LotPrefix = "Parking lot osm:way:";
+        public IEnumerable<string> TrialNotes(IReadOnlyDictionary<long, (int Linked, string Detail)> readback, string failure)
+        {
+            var selected = new HashSet<long>(TrialLots.Select(a => a.WayId));
+            foreach (ParkingArea area in Areas)
+            {
+                string prefix = "Parking lot " + area.SourceId + ": ";
+                if (readback.TryGetValue(area.WayId, out var result))
+                    yield return prefix + (result.Linked > 0 ? "Built, " : "Skipped, ") + result.Detail;
+                else
+                {
+                    string reason = selected.Contains(area.WayId) ? failure
+                        : area.Layout.Skipped.Length > 0 ? area.Layout.Skipped : "outside the trial limit";
+                    yield return prefix + "Skipped, " + reason;
+                }
+            }
+        }
+
         /// <summary>Parking mapped as a building, multi-storey, underground or on a roof.</summary>
         public int NotSurface { get; }
         /// <summary>Ways tagged as parking whose outline does not close.</summary>

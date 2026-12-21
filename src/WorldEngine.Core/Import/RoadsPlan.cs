@@ -56,6 +56,14 @@ namespace WorldEngine.Core.Import
 
         public IReadOnlyList<RoadSubmission> Submissions { get; internal set; }
 
+        /// <summary>Set the map's traffic side before the game creates lanes for the Roads Layer.</summary>
+        public bool LeftHandTraffic { get; internal set; }
+
+        // Only for deciding whether a parallel path belongs to the street. Physical
+        // attachments and clashes still use the final course.
+        internal Dictionary<RoadSubmission, RoadSubmission> BeforeSpread { get; } = new Dictionary<RoadSubmission, RoadSubmission>();
+
+        internal string SpreadNote { get; set; } = string.Empty;
         public string StreetScoreNote { get; internal set; } = string.Empty;
         /// <summary>What <see cref="DoubledRoads"/> did, for the Layer's note.</summary>
         public string DoubledNote { get; set; } = string.Empty;

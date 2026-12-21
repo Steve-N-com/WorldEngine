@@ -22,19 +22,13 @@ namespace WorldEngine.Core.Import
 
         public static async Task<TreesPlan?> PlanAsync(ImportRequest request, MapCoordinateContext context, ISourceData source,
             IProgress<string>? progress, List<ReportEntry> report, IReadOnlyList<KeepClear> keepClear, CancellationToken token,
-            TerrainPlan? terrain = null, List<string>? notes = null, ClimatePlan? rain = null, Task<StreetTrees>? streetTrees = null)
+            TerrainPlan? terrain = null, List<string>? notes = null, Task<Biome>? biome = null, Task<StreetTrees>? streetTrees = null)
         {
             notes ??= new List<string>();
-            WorldCover? cover = null;
-            string coverFailure = string.Empty;
-            try
-            {
-                cover = await WorldCover.ReadAsync(context, source, progress, token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
-            {
-                coverFailure = ex.Message;
-            }
+            var place = await (biome ?? Biome.ReadAsync(request, context, source, progress, null, token)).ConfigureAwait(false);
+            WorldCover? cover = place.Cover;
+            string coverFailure = place.Failure;
+            notes.Add(place.Evidence);
 
             BuildingFootprints? buildings = null;
             string? footprintGap = null;
@@ -82,11 +76,7 @@ namespace WorldEngine.Core.Import
                 notes.Add("Mapped trees: some building footprints could not be checked (" + footprintGap + "); other clearance rules still apply.");
 
             progress?.Report("Trees: scattering trees");
-            TreeClimate zone = request.ForceClimateZone is int forced
-                ? TreeClimate.For(forced, TreeClimate.RegionOf(context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees))
-                : TreeClimate.ForMap(context);
-            if (rain != null && !(request.ForceClimateZone is int))
-                zone = zone.WithRain(rain.Months.Select(m => m.TemperatureCelsius).ToList(), rain.Months.Select(m => m.PrecipitationMillimetres).ToList(), context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees);
+            TreeClimate zone = place.Zone;
             notes.Add("Climate: " + zone.Describe());
             // Dry places keep only part of the tree-cover spots, chosen by a hash of the spot's
             // position, so marginal satellite tree cover does not become forest. A dropped spot in a
@@ -95,6 +85,11 @@ namespace WorldEngine.Core.Import
             TreeOrigin townOrigin = zone.HasAridBlend ? TreeOrigin.Town : TreeOrigin.TreeCover;
             int dryThinned = 0;
             int townTrees = 0, mangroveTrees = 0;
+            // In a mapped park the satellite's tree cover is groves of large trees over lawn, not forest: at a fine spacing only
+            // part of those spots keep a tree (the owner, Aldrich Park in Irvine at High, 2026-12-10).
+            TreeDensity density = request.TreeDensity;
+            double groveKeep = TreeScatter.ParkGroveKeep(TreeScatter.Spacing(density));
+            int groveThinned = 0;
             Func<double, double, TreeOrigin?> ground = (x, z) =>
             {
                 if (cover != null)
@@ -119,7 +114,11 @@ namespace WorldEngine.Core.Import
                     }
                     if (land == WorldCover.TreeCover)
                     {
-                        if (coverKeep >= 1d || SpotUnit(x, z) < coverKeep) return TreeOrigin.TreeCover;
+                        if (coverKeep >= 1d || SpotUnit(x, z) < coverKeep)
+                        {
+                            if (groveKeep < 1d && SpotUnit(x - 5.3d, z + 9.1d) >= groveKeep && greenery?.At(x, z) == TreeOrigin.Park) { Interlocked.Increment(ref groveThinned); return null; }
+                            return TreeOrigin.TreeCover;
+                        }
                         TreeOrigin? planted = greenery?.At(x, z);
                         if (planted == null) Interlocked.Increment(ref dryThinned);
                         return planted;
@@ -127,9 +126,8 @@ namespace WorldEngine.Core.Import
                 }
                 return greenery?.At(x, z);
             };
-            TreeDensity density = request.TreeDensity;
             int cap = TreeScatter.Cap(density);
-            bool warm = zone.MildDryCoast || Math.Abs(context.CenterWgs84.LatitudeDegrees) <= TreesPlan.WarmLatitudeDegrees;
+            bool warm = zone.AllowsPalms(context.CenterWgs84.LatitudeDegrees);
             double mapWidth = context.GeometryProfile.Cs2WidthMeters;
             IReadOnlyList<KeepClear> mappedKeepClear = buildings == null ? keepClear
                 : keepClear.Append(new KeepClear("buildings", buildings.BlocksMappedTree)).ToArray();
@@ -178,6 +176,9 @@ namespace WorldEngine.Core.Import
                 report.Add(new ReportEntry(Outcome.Skipped, "Tree-cover spots in a dry climate", "the climate is dry (Köppen " + KoppenGeiger.Symbol(zone.Code)
                     + "), where satellite tree cover is mostly sparse, so only " + (coverKeep * 100).ToString("0", CultureInfo.InvariantCulture)
                     + "% of the tree-cover spots get a tree", dryThinned));
+            if (groveThinned > 0)
+                report.Add(new ReportEntry(Outcome.Skipped, "Tree-cover spots in parks", "the satellite's tree cover inside a mapped park is groves of large trees over lawn, so at this density about "
+                    + TreeScatter.ParkGroveTreesPerHectare.ToString("0", CultureInfo.InvariantCulture) + " trees a hectare are kept there", groveThinned));
             Dictionary<TreeOrigin, int> counts = trees.CountByOrigin();
             Add(report, counts, TreeOrigin.TreeCover, "Trees in tree cover", "ESA WorldCover tree cover");
             Add(report, counts, TreeOrigin.Town, "Trees in built-up land", "garden and street trees scattered over ESA WorldCover built-up land");

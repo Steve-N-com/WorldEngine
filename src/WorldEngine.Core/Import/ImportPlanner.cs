@@ -42,6 +42,13 @@ namespace WorldEngine.Core.Import
             if ((request.Includes(Layer.Roads) || request.Includes(Layer.Rail)) && request.RoadCatalogue != null)
                 roadData = Timed(request, "download road data", RoadsLayer.Acquire(request, context, source, progress, token), a => a.Source + (a.Dataset == null ? ", none" : string.Empty));
 
+            // Only placement needs the road, path and rail outlines. Fetch the tiles now,
+            // keeping even a synchronous cache read off the road planner's thread.
+            var fenceNotes = new List<string>();
+            var fenceClock = Stopwatch.StartNew();
+            var fenceData = layers.PlanAsync(Layer.Fences, _ => Task.Run(
+                () => FencesLayer.FetchAsync(request, context, source, fenceNotes, token), token), "download");
+
             var climateNotes = new List<string>();
             Task<ClimatePlan?> climatePlan = layers.PlanAsync(Layer.Climate,
                 entries => ClimateLayer.PlanAsync(request.Centre, source, entries, climateNotes, token));
@@ -63,10 +70,7 @@ namespace WorldEngine.Core.Import
             RoadsPlan? roads = await layers.PlanAsync(Layer.Roads, entries => RoadsLayer.PlanAsync(request, context, source, progress, entries, token, groundPlan, a => transport = a, roadData)).ConfigureAwait(false);
             (WaterPlan? waterPlan, TerrainPlan? terrain) = await groundPlan.ConfigureAwait(false);
             if (roads != null) layers.Note(Layer.Roads, roads.DoubledNote);
-            // Overlapping roads are parted and near-miss dead ends joined before anything else is planned on the roads.
-            if (roads != null)
-                using (PlanTiming.Time("Roads", "overlapping roads parted"))
-                    layers.Note(Layer.Roads, RoadSpread.Apply(roads, request.RoadCatalogue, terrain == null ? (Func<double, double, double>?)null : terrain.HeightAt, waterPlan).Note());
+            if (roads != null) layers.Note(Layer.Roads, roads.SpreadNote);
             if (transport == null && roadData != null && request.Includes(Layer.Rail)) transport = await roadData.ConfigureAwait(false);
             if (roads != null) layers.Note(Layer.Roads, roads.SourceNote);
             if (roads != null) layers.Note(Layer.Roads, roads.StreetScoreNote);
@@ -136,15 +140,26 @@ namespace WorldEngine.Core.Import
             foreach (string note in upgradeNotes) layers.Note(Layer.RoadUpgrades, note);
 
             // Ground paint: land cover and land use, nothing on water; fields cut along the planned roads, paths and rail, slopes from the terrain.
-            // The place's own rain and warmth correct the climate zone for the ground and the trees; without them the zone stands as mapped.
-            ClimatePlan? rain = climatePlan == null ? null : await climatePlan.ConfigureAwait(false);
+            // Share the same observations even if a provider fails. Load inside a Layer boundary.
+            ClimatePlan? rain = await climatePlan.ConfigureAwait(false);
+            var biome = new Lazy<Task<Trees.Biome>>(() => Trees.Biome.ReadAsync(request, context, source, progress, rain, token));
             var groundNotes = new List<string>();
             GroundPlan? ground = await layers.PlanAsync(Layer.Ground, entries => GroundLayer.PlanAsync(request, context, source, progress, entries, token, waterPlan, groundNotes, terrain,
-                (roads?.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(paths?.Network.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(rail?.Tracks.Submissions ?? Enumerable.Empty<RoadSubmission>()), rain)).ConfigureAwait(false);
+                (roads?.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(paths?.Network.Submissions ?? Enumerable.Empty<RoadSubmission>()).Concat(rail?.Tracks.Submissions ?? Enumerable.Empty<RoadSubmission>()), biome.Value)).ConfigureAwait(false);
             foreach (string note in groundNotes) layers.Note(Layer.Ground, note);
 
-            var fenceNotes = new List<string>();
-            RoadsPlan? fences = await layers.PlanAsync(Layer.Fences, entries => FencesLayer.PlanAsync(request, context, source, progress, waterPlan, roads, paths, rail, entries, fenceNotes, token)).ConfigureAwait(false);
+            // Do not replace the foreground Layer's progress with background retry messages.
+            while (progress != null && !fenceData.IsCompleted)
+            {
+                token.ThrowIfCancellationRequested();
+                TimeSpan elapsed = fenceClock.Elapsed;
+                progress.Report(elapsed < TimeSpan.FromSeconds(10) ? "Downloading mapped fences, hedges and built-up blocks"
+                    : FormattableString.Invariant($@"Fences: still trying ({elapsed:mm\:ss} of {FencesLayer.DownloadLimit:mm\:ss})"));
+                await Task.WhenAny(fenceData, Task.Delay(1000, token)).ConfigureAwait(false);
+            }
+            var downloaded = await fenceData.ConfigureAwait(false);
+            RoadsPlan? fences = downloaded == null ? null : await layers.PlanAsync(Layer.Fences, entries =>
+                Task.FromResult(FencesLayer.Plan(request, downloaded, waterPlan, roads, paths, rail, entries, fenceNotes, token))).ConfigureAwait(false);
             foreach (string note in fenceNotes) layers.Note(Layer.Fences, note);
 
             // Trees keep clear of everything planned before them: water and road corridors; path and
@@ -179,7 +194,7 @@ namespace WorldEngine.Core.Import
                     keepClear.Add(Trees.KeepClear.Corridors("roundabouts", roundabouts.Roundabouts.Select(r =>
                         ((IReadOnlyList<Cs2HorizontalCoordinate>)new[] { new Cs2HorizontalCoordinate(r.Position.X, r.Position.Z), new Cs2HorizontalCoordinate(r.Position.X, r.Position.Z) },
                             r.RadiusMetres + 8d))));
-                return TreesLayer.PlanAsync(request, context, source, progress, entries, keepClear, token, terrain, treeNotes, rain, streetTrees);
+                return TreesLayer.PlanAsync(request, context, source, progress, entries, keepClear, token, terrain, treeNotes, biome.Value, streetTrees);
             }).ConfigureAwait(false);
             foreach (string note in treeNotes) layers.Note(Layer.Trees, note);
 
@@ -196,6 +211,7 @@ namespace WorldEngine.Core.Import
             token.ThrowIfCancellationRequested();
             request.Log?.Invoke("plan ready after " + Seconds(planClock.Elapsed));
             progress?.Report("Plan ready");
+            if (roads != null) roads.LeftHandTraffic = request.LeftHandTraffic;
             return new ImportResult(new ImportPlan(terrain, waterPlan)
             {
                 Climate = climate,

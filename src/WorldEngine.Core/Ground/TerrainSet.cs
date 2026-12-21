@@ -33,11 +33,10 @@ namespace WorldEngine.Core.Ground
         public static TerrainSet For(TreeClimate zone)
         {
             if (zone == null) throw new ArgumentNullException(nameof(zone));
+            if (zone.Desert) return TerrainSet.Arid;
             switch (zone.Group)
             {
                 case ClimateGroup.Tropical: return TerrainSet.Tropical;
-                case ClimateGroup.Arid:
-                case ClimateGroup.ColdSteppe: return TerrainSet.Arid;
                 case ClimateGroup.BorealAlpine:
                 case ClimateGroup.Polar: return TerrainSet.Alpine;
                 default: return TerrainSet.Temperate;
@@ -57,8 +56,12 @@ namespace WorldEngine.Core.Ground
         public static TerrainSet For(TreeClimate zone, double medianHeightMetres, double reliefMetres)
         {
             TerrainSet set = For(zone);
-            return set == TerrainSet.Temperate && zone.Group == ClimateGroup.TemperateContinental
-                && medianHeightMetres >= MountainMedianMetres && reliefMetres >= MountainReliefMetres ? TerrainSet.Alpine : set;
+            // An inland height fit can put a deep valley close to game sea level.
+            // A full mountain wall either side of the valley still reads as Alpine.
+            bool mountain = reliefMetres >= MountainReliefMetres &&
+                (medianHeightMetres >= MountainMedianMetres || reliefMetres >= 2 * MountainReliefMetres);
+            return set == TerrainSet.Temperate && zone.Group == ClimateGroup.TemperateContinental && mountain
+                ? TerrainSet.Alpine : set;
         }
 
         /// <summary>
@@ -76,7 +79,8 @@ namespace WorldEngine.Core.Ground
         public static TerrainSet For(TreeClimate zone, double latitudeDegrees, double longitudeDegrees, double medianHeightMetres, double reliefMetres)
         {
             if (zone == null) throw new ArgumentNullException(nameof(zone));
-            if (zone.MildDryCoast) return TerrainSet.Temperate;
+            if (zone.Desert) return TerrainSet.Arid;
+            if (zone.ColdWinterInterior || zone.MildDryCoast || (zone.Code >= 4 && zone.Code <= 6)) return TerrainSet.Temperate;
             if (zone.Group == ClimateGroup.Mediterranean && AroundTheMediterranean(latitudeDegrees, longitudeDegrees)) return TerrainSet.Mediterranean;
             return For(zone, medianHeightMetres, reliefMetres);
         }

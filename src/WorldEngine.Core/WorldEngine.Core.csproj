@@ -13,6 +13,7 @@
     <InternalsVisibleTo Include="WorldEngine.Core.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Panel\traffic-side.gz" LogicalName="WorldEngine.Core.Panel.traffic-side.gz" />
     <!-- Köppen-Geiger zones 1991-2020 at 0.1 degree, Beck et al. 2023, CC BY 4.0; made by tools/koppen/make_koppen_grid.py. -->
     <EmbeddedResource Include="Trees\koppen-geiger-0p1.bin" LogicalName="WorldEngine.Core.Trees.koppen-geiger-0p1.bin" />
   </ItemGroup>

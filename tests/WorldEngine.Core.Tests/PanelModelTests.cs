@@ -24,6 +24,7 @@ namespace WorldEngine.Core.Tests
             SimpleScreen();
             TheBetaVersion();
             AdvancedFold();
+            TrafficSide();
             DeveloperSwitches();
             Tooltips();
             RememberedSettings();
@@ -169,15 +170,15 @@ namespace WorldEngine.Core.Tests
         }
 
         /// <summary>
-        /// Ticket #95: the beta reads 0.9.0-beta.7 in the panel (the Mod passes its informational
+        /// Ticket #95: the beta reads 0.9.0-beta.9 in the panel (the Mod passes its informational
         /// version, with the commit after "+") and in what the mod tells the services it downloads
         /// from; the short credits line names every source of the full credits.
         /// </summary>
         private static void TheBetaVersion()
         {
-            Check(View(new PanelInput { ModVersion = "0.9.0-beta.7+1a2b3c4d" }).VersionLine == "Version 0.9.0-beta.7+1a2b3c4d", "version: the panel shows the beta version");
-            Check(ClientIdentity.Version == "0.9.0-beta.7", "version: the version Core sends: " + ClientIdentity.Version);
-            Check(ClientIdentity.UserAgent == "WorldEngine-CS2-mod/0.9.0-beta.7 (Cities: Skylines II map importer)", "version: the User-Agent: " + ClientIdentity.UserAgent);
+            Check(View(new PanelInput { ModVersion = "0.9.0-beta.9+1a2b3c4d" }).VersionLine == "Version 0.9.0-beta.9+1a2b3c4d", "version: the panel shows the beta version");
+            Check(ClientIdentity.Version == "0.9.0-beta.9", "version: the version Core sends: " + ClientIdentity.Version);
+            Check(ClientIdentity.UserAgent == "WorldEngine-CS2-mod/0.9.0-beta.9 (Cities: Skylines II map importer)", "version: the User-Agent: " + ClientIdentity.UserAgent);
             string line = View(new PanelInput()).Texts["showCredits"];
             Check(new[] { "OpenStreetMap", "OpenFreeMap", "ESA WorldCover", "USGS", "Copernicus", "NASA POWER", "Beck et al." }.All(line.Contains),
                 "version: the short credits line names every source: " + line);
@@ -204,7 +205,7 @@ namespace WorldEngine.Core.Tests
             Check(Parts("build") == "layers", "advanced: What to build holds the Layers: " + Parts("build"));
             Check(Parts("look") == "treeDensity,smoothing,mappedGroundPaint,realSeaFloor", "advanced: Look includes both surface controls: " + Parts("look"));
             Check(groups.AdvancedGroups.All(g => !g.Sections.Contains("goTo")), "advanced: no Go to; it is only on the finished screen (ticket #96)");
-            Check(Parts("roads") == "roadClasses,roadBuilder,parkingLots", "advanced: Roads holds the road classes, Road Builder roads and parking lots: " + Parts("roads"));
+            Check(Parts("roads") == "leftHandTraffic,roadClasses,roadBuilder,parkingLots", "advanced: traffic side is available before selecting road types: " + Parts("roads"));
             // A player's request: only the freeways, to fill in the rest by hand. All, or any combination of the four classes.
             string Chips(PanelInput input) => string.Join("|", View(input).RoadClasses.Select(c => c.Label + (c.Checked ? "*" : "") + (c.Enabled ? "" : "-")));
             Check(Chips(new PanelInput()) == "All*|Highways|Arterials|Collectors|Local", "road classes: All by default: " + Chips(new PanelInput()));
@@ -240,6 +241,61 @@ namespace WorldEngine.Core.Tests
             }), "advanced: the Layers under Land, Water, Roads and paths, Rail and Nature: " + string.Join(" / ", layerGroups));
             Check(groups.LayerGroups.SelectMany(g => g.Layers).Select(l => l.Id).OrderBy(id => id)
                 .SequenceEqual(PanelDefaults.AllLayers.Select(l => l.ToString()).OrderBy(id => id)), "advanced: every Layer is in one Layer group");
+        }
+
+        private static void TrafficSide()
+        {
+            var input = new PanelInput();
+            Check(View(input).LeftHandTraffic.Enabled && !View(input).LeftHandTraffic.Checked, "traffic: right-hand by default");
+            foreach (var (name, lat, lon, left) in new[]
+            {
+                ("Auckland", "-36.8485", "174.7633", true), ("Wellington", "-41.2866", "174.7756", true),
+                ("London", "51.5074", "-0.1278", true), ("Tokyo", "35.6762", "139.6503", true),
+                ("Sydney", "-33.8688", "151.2093", true), ("Mumbai", "19.076", "72.8777", true),
+                ("Davis", "38.5449", "-121.7405", false), ("Paris", "48.8566", "2.3522", false),
+                ("Chicago", "41.8781", "-87.6298", false), ("Hong Kong", "22.5019", "114.1280", true),
+                ("Shenzhen", "22.5431", "114.0579", false), ("Kowloon", "22.3193", "114.1694", true)
+            })
+            {
+                var picked = new PanelInput { LeftHandTraffic = !left };
+                Check(PanelModel.SetPlace(picked, lat + "|" + lon + "|" + name) && View(picked).LeftHandTraffic.Checked == left,
+                    "traffic: picked " + name);
+                var typed = new PanelInput { LeftHandTraffic = !left };
+                PanelModel.EditCoordinates(typed, lat, "");
+                PanelModel.EditCoordinates(typed, lat, lon);
+                Check(View(typed).LeftHandTraffic.Checked == left, "traffic: typed " + name);
+            }
+            PanelModel.SetPlace(input, "-36.8485|174.7633|");
+            Check(input.LeftHandTraffic, "traffic: coordinates in place search");
+            input.LeftHandTraffic = false;
+            PanelModel.SetPlace(input, "-36.84850|174.76330|Auckland");
+            Check(!input.LeftHandTraffic, "traffic: the same numeric centre preserves a manual override");
+            PanelModel.SetPlace(input, "51.5074|-0.1278|London");
+            Check(input.LeftHandTraffic, "traffic: a new centre replaces the override");
+            PanelModel.SetPlace(input, "22.2819|114.1589|");
+            Check(input.LeftHandTraffic && View(input).LeftHandTraffic.Tooltip.Contains("unknown"),
+                "traffic: a waterfront point outside the boundary keeps the chosen side");
+            PanelModel.SetPlace(input, "0|0|");
+            Check(input.LeftHandTraffic && View(input).LeftHandTraffic.Tooltip.Contains("unknown"),
+                "traffic: open ocean keeps the last choice and explains why");
+            PanelModel.SetPlace(input, "38.5449|-121.7405|Davis");
+            Check(!input.LeftHandTraffic && !View(input).LeftHandTraffic.Tooltip.Contains("unknown"),
+                "traffic: the next known place clears the warning");
+            input.LeftHandTraffic = true;
+            Check(View(input).LeftHandTraffic.Label == "[x] Left-hand traffic" &&
+                View(input).ToJson().Contains("\"leftHandTraffic\":{\"id\":\"leftHandTraffic\""), "traffic: left-hand choice reaches the panel");
+            input.Busy = true;
+            Check(!View(input).LeftHandTraffic.Enabled, "traffic: locked during generation");
+            input.Busy = false;
+            input.End = ImportEnd.Finished;
+            Check(View(input).NextSteps.Last().Contains("left-hand traffic"), "traffic: remind the player to match New Game");
+            PanelModel.NewMap(input);
+            Check(!input.LeftHandTraffic, "traffic: a different map starts fresh");
+            input.Layers = new[] { Layer.Terrain };
+            Check(!View(input).LeftHandTraffic.Enabled, "traffic: disabled without Roads");
+            input.Layers = new[] { Layer.Roads };
+            input.MapHasContent = true;
+            Check(!View(input).LeftHandTraffic.Enabled, "traffic: disabled on a populated map");
         }
 
         /// <summary>Ticket #84: the Developer group's switches and the player defaults.</summary>
@@ -285,7 +341,7 @@ namespace WorldEngine.Core.Tests
         {
             PanelView view = View(new PanelInput { RoadBuilderPresent = true, RoadBuilderReason = string.Empty });
             var options = view.Layers.Concat(view.DetailLevels).Concat(view.TreeDensities).Concat(view.Smoothings)
-                .Concat(new[] { view.ForceInvalidShape, view.RecheckBuiltRoads, view.DiagnosticTables, view.ParkingLots, view.MappedGroundPaint, view.RealSeaFloor, view.RoadBuilder, view.ScaleDown, view.ScaleUp, view.Import, view.Go })
+                .Concat(new[] { view.ForceInvalidShape, view.RecheckBuiltRoads, view.DiagnosticTables, view.LeftHandTraffic, view.ParkingLots, view.MappedGroundPaint, view.RealSeaFloor, view.RoadBuilder, view.ScaleDown, view.ScaleUp, view.Import, view.Go })
                 .Select(c => (c.Id, c.Tooltip))
                 .Concat(new[] { "search", "place", "scale", "goTo" }.Select(k => (k, view.Tooltips.TryGetValue(k, out string tip) ? tip : string.Empty)))
                 .ToArray();
@@ -409,7 +465,7 @@ namespace WorldEngine.Core.Tests
         {
             var input = new PanelInput
             {
-                MapSizeMetres = 14336, Busy = true, Progress = "Roads: 120 of 900 handed to the game, 3 refused for now (tried again at the end), 0 refused",
+                MapSizeMetres = 14336, Busy = true, Step = ImportStep.Roads, Progress = "Roads: 120 of 900 handed to the game, 3 refused for now (tried again at the end), 0 refused",
                 Elapsed = TimeSpan.FromSeconds(75.9), RoadBuilderReason = string.Empty, WantRoadBuilder = true, RoadBuilderPresent = true,
             };
             PanelView view = View(input);
@@ -717,7 +773,7 @@ namespace WorldEngine.Core.Tests
             PanelView off = View(usable);
             Check(off.RoadBuilder.Visible && off.RoadBuilder.Enabled && !off.RoadBuilder.Checked && off.RoadBuilder.Label == "[ ] " + label,
                 "Road Builder usable: the option is shown, enabled and off by default: " + off.RoadBuilder.Label);
-            Check(off.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "roadClasses", "roadBuilder", "parkingLots" }), "Road Builder usable: under Advanced, Roads");
+            Check(off.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "leftHandTraffic", "roadClasses", "roadBuilder", "parkingLots" }), "Road Builder usable: under Advanced, Roads");
             Check(off.RoadBuilderNote.Length == 0, "Road Builder usable: no note under the option");
             Check(!PanelModel.UsesRoadBuilder(usable), "Road Builder usable but off: the Import uses the game's own roads");
             usable.WantRoadBuilder = true;
@@ -739,8 +795,8 @@ namespace WorldEngine.Core.Tests
             var absent = new PanelInput { RoadBuilderPresent = false, RoadBuilderReason = string.Empty, WantRoadBuilder = remembered.WantRoadBuilder, AdvancedOpen = true, OpenGroups = allGroups };
             PanelView gone = View(absent);
             Check(!gone.RoadBuilder.Visible && !gone.RoadBuilder.Checked && !gone.RoadBuilder.Enabled, "Road Builder absent: the option is hidden");
-            Check(gone.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "roadClasses", "parkingLots" }),
-                "Road Builder absent: the Roads group holds only the road classes: " + string.Join(",", gone.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections));
+            Check(gone.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections.SequenceEqual(new[] { "leftHandTraffic", "roadClasses", "parkingLots" }),
+                "Road Builder absent: traffic side remains available: " + string.Join(",", gone.AdvancedGroups.Single(g => g.Toggle.Id == "roads").Sections));
             Check(!PanelModel.UsesRoadBuilder(absent), "Road Builder absent: a saved on is not applied");
             Check(!View(new PanelInput { RoadBuilderReason = PanelTexts.CheckingRoadBuilder, WantRoadBuilder = true }).RoadBuilder.Visible
                 && !PanelModel.UsesRoadBuilder(new PanelInput { WantRoadBuilder = true }), "Road Builder not checked yet: hidden and not applied");
@@ -1004,7 +1060,18 @@ namespace WorldEngine.Core.Tests
             PanelView planning = View(new PanelInput { Busy = true, Layers = layers, Progress = "Terrain: downloading USGS 3DEP elevation (2 of 4)", Elapsed = TimeSpan.FromSeconds(75.9), DiagnosticTables = true });
             Check(planning.StepLine == "Step 1 of 4: Working out the plan", "generating: planning is the first step: " + planning.StepLine);
             Check(planning.Progress == "Terrain: downloading USGS 3DEP elevation (2 of 4)", "generating: the detailed text stays as a second line with the diagnostic tables on");
-            Check(planning.BarPercent == 0, "generating: the bar is empty while planning");
+            var live = View(new PanelInput { Busy = true, Layers = layers, Progress = "Roads: receiving roads (8 MB)",
+                Work = WorkUnits.FromRoadCount(86000, 1, 28672), Elapsed = TimeSpan.FromMinutes(6) });
+            Check(live.Progress == "Roads: receiving roads (8 MB)" && live.TimeLeftLine.Contains("minutes left"),
+                "generating: a large unchecked map shows activity and a rough time from its road count: " + live.TimeLeftLine);
+            var detail = new PanelInput { Busy = true, Progress = "Roads: merged 117 divided road stretches " + new string('x', 200) };
+            Check(View(detail).Progress == "Roads: merged 117 divided road stretches...", "generating: long planning details fit the panel");
+            detail.DiagnosticTables = true;
+            Check(View(detail).Progress == detail.Progress, "generating: diagnostics keep the whole planning line");
+            Check(planning.BarPercent == 1 && live.BarPercent > planning.BarPercent && live.BarPercent < 25,
+                "generating: planning advances within the first step as its road count becomes known");
+            Check(WorkUnits.FromRoadCount(12000, 1.2, 12000).RoadPieces == 12000 && WorkUnits.FromRoadCount(12000, 1.2, 12000).Trees == 100000,
+                "generating: the road count is already clipped, only tree area needs scaling");
             Check(planning.ElapsedLine == "Time elapsed: 01:15", "generating: the time elapsed: " + planning.ElapsedLine);
 
             PanelView roads = View(new PanelInput { Busy = true, Layers = layers, Step = ImportStep.Roads });

@@ -20,6 +20,10 @@ namespace WorldEngine.Core.Roads
         // edge of the type has its tram tracks without an upgrade.
         private static readonly (string Name, double Width) TramDrive = ("Car Drive Section 3 - Transport Tram Option", 3);
 
+        // Only registered for the divided crossing trial.
+        public static RoadBuilderRecipe WideMedian { get; } =
+            new RoadBuilderRecipe("arterial-3-plus-3-median", "Arterial 3+3 Median", 3, 3, Sidewalk, Sidewalk, median: true);
+
         public static IReadOnlyList<RoadBuilderRecipe> All { get; } = Array.AsReadOnly(new[]
         {
             new RoadBuilderRecipe("local-1-plus-1", "Local 1+1", 1, 1, Sidewalk, Sidewalk),

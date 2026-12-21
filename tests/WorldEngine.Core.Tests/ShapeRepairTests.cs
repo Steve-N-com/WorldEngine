@@ -29,6 +29,7 @@ namespace WorldEngine.Core.Tests
             checks += AGradeChangeCanFoldAnOtherwiseClearFork();
             checks += PreviewCutsStayInTheOriginalSubmission();
             checks += RepairsGroundForkWithoutMovingItsJunctions();
+            checks += ShallowFreewayExitKeepsTheThroughLanes();
             checks += NarrowsGroundForkWhenEasingDoesNotFit();
             Console.WriteLine("Shape repair tests: PASS (" + checks + " checks)");
             return checks;
@@ -99,6 +100,27 @@ namespace WorldEngine.Core.Tests
             }
             Check(notes.Count > 0 && notes.Values.All(n => n.Contains("turned")), "every turned road is noted: " + string.Join("; ", notes.Values));
             return 4;
+        }
+
+        private static int ShallowFreewayExitKeepsTheThroughLanes()
+        {
+            // The I-710 merge at the north edge of Long Beach. The through lanes stay fixed.
+            var roads = new[] {
+                FoldRepairTests.S("in", "in", "through", "a", "j", -1731, 6955, -1731, 7089),
+                FoldRepairTests.S("out", "out", "combined", "j", "b", -1731, 7089, -1731, 7140),
+                FoldRepairTests.S("ramp", "ramp", "link", "c", "j", -1715, 6940, -1731, 7089)
+            };
+            GameShape.Net Net(RoadSubmission p) => GameShape.Net.Road(p.PrefabId, p.PrefabId == "link" ? 12 : p.PrefabId == "through" ? 16 : 24, true, 0.5);
+            var notes = new Dictionary<string, string>();
+            var repaired = GroundJunctionRepair.Run(roads, Net, p => p == roads[2], _ => 12,
+                _ => Array.Empty<string>(), null, null, notes, p => p == roads[2] ? 1 : 0, p => new[] { p.Start, p.End });
+            Check(GameShape.Predict(roads, Net).Count > 0 && GameShape.Predict(repaired, Net).Count == 0, "the shallow motorway merge clears");
+            Check(repaired[0] == roads[0] && repaired[1] == roads[1] && Same(repaired[2].Start, roads[2].Start)
+                && Same(repaired[2].End, roads[2].End) && Same(repaired[2].Control1, roads[2].Control1), "only the ramp's near tangent changes");
+            var restricted = GroundJunctionRepair.Run(roads, Net, p => p == roads[2], _ => 12,
+                _ => Array.Empty<string>(), null, null, new Dictionary<string, string>(), _ => -1, p => new[] { p.Start, p.End });
+            Check(restricted[2] == roads[2] && notes.ContainsKey(roads[2].Feature), "a protected merge gets no ramp turn and an eased one is reported");
+            return 3;
         }
 
         private static int RepairsGroundForkWithoutMovingItsJunctions()

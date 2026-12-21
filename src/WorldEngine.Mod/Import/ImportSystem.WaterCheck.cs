@@ -52,6 +52,8 @@ namespace WorldEngine.Mod.Import
         private float _waterCheckLeft;
         private int _waterCheckFrames;
         private float _waterCheckPaused;
+        private float[]? _previousDepths;
+        private int _nextDepthSample;
 
         private WaterPlan? _waterWatchPlan;
         private float _waterWatchClock;
@@ -75,6 +77,8 @@ namespace WorldEngine.Mod.Import
                 _waterCheckSeeded = true;
                 _waterCheckLeft = WaterCheckSeconds;
                 _waterCheckFrames = 0;
+                _previousDepths = null;
+                _nextDepthSample = WaterCheckFrames / 2;
                 _waterCheckPaused = 0f;
                 ShowProgress(PanelTexts.WaterRecheckProgress);
                 try
@@ -110,8 +114,48 @@ namespace WorldEngine.Mod.Import
             _waterCheckPaused = 0f;
             _waterCheckFrames++;
             _waterCheckLeft -= UnityEngine.Time.unscaledDeltaTime;
-            if (_waterCheckLeft > 0f || _waterCheckFrames < WaterCheckFrames) return false;
+            // Keep the original readback floor. Allow at most two additional half-windows,
+            // and no extra wait at low frame rates once the first check takes 30 seconds.
+            if (_waterCheckFrames < _nextDepthSample) return false;
+            bool ready = _waterCheckFrames >= WaterCheckFrames && _waterCheckLeft <= 0f;
+            bool settled = false;
+            try
+            {
+                var points = WaterCoverage.Points(water);
+                if (points.Count > 0)
+                {
+                    float[] current = _inlandWriter.SampleDepths(points.Select(p => new float2((float)p.X, (float)p.Z)).ToList());
+                    settled = _previousDepths != null && WaterCoverage.Settled(_previousDepths, current);
+                    _previousDepths = current;
+                }
+                if (!ready || (points.Count > 0 && !settled && _waterCheckFrames < 2 * WaterCheckFrames
+                    && WaterCheckSeconds - _waterCheckLeft < 30f))
+                {
+                    _nextDepthSample = _waterCheckFrames + WaterCheckFrames / 2;
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                ImportLog.Write("water stability sample unavailable: " + ex.Message);
+                if (!ready) { _nextDepthSample = _waterCheckFrames + WaterCheckFrames / 2; return false; }
+            }
             _waterCheckPlan = null;
+            _previousDepths = null;
+            string status = settled ? "Water depths settled at the sampled points" : "Water stability unconfirmed at the end of the check";
+            ImportLog.Write(status + " after " + _waterCheckFrames + " running frames");
+            _report = _report!.WithNote(Layer.Water, status);
+            try
+            {
+                var dry = WaterCoverage.DryPoints(water).ToArray();
+                if (dry.Length > 0)
+                {
+                    string note = WaterCoverage.DryReport(dry, _inlandWriter.SampleDepths(dry.Select(p => new float2((float)p.X, (float)p.Z)).ToList()));
+                    ImportLog.Write(note);
+                    _report = _report!.WithNote(Layer.Water, note);
+                }
+            }
+            catch (Exception ex) { ImportLog.Write("dry land check failed: " + ex.Message); }
             try
             {
                 IReadOnlyList<WaterCoverageResult> results = MeasureWater(water, "at the end of the Import");

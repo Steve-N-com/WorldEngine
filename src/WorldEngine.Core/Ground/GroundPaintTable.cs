@@ -37,7 +37,10 @@ namespace WorldEngine.Core.Ground
         Cropland,
 
         /// <summary>Built-up land in a place on the arid set, painted only under trial (<see cref="GroundPaintTable.AridTown"/>).</summary>
-        Town
+        Town,
+
+        /// <summary>Mapped lawns and maintained grass, green even on the desert set.</summary>
+        Lawn
     }
 
     /// <summary>One class's paint: the game's paint slot (1 to 4) and how strongly it is painted (1 to 255).</summary>
@@ -87,6 +90,7 @@ namespace WorldEngine.Core.Ground
         /// paint of built-up land on the arid set, whose own ground showed strong orange over the whole of Phoenix.
         /// </summary>
         public static GroundPaint? AridTown;
+        private static readonly GroundPaint GreenGrass = new GroundPaint(DryGrassSlot, 190);
 
         /// <summary>The paint of a class, or null for a class left to the game (green fields, bare rock, towns, lawns).</summary>
         public static GroundPaint? For(GroundClass kind) => Paints.TryGetValue(kind, out GroundPaint? paint) ? paint : null;
@@ -94,13 +98,18 @@ namespace WorldEngine.Core.Ground
         /// <summary>
         /// The paint of a class on a set of terrain textures (<see cref="TerrainSet"/>). The slots do not show the same
         /// thing in every set: the arid set's own ground is dry grass and its slot 1 a greener grass, so dry grassland
-        /// and unbounded cropland are left to the ground there; the alpine set's slot 3 is gravel, not soil, so
+        /// and stubble are left to the ground there. The alpine set's slot 3 is gravel, not soil, so
         /// ploughed fields are left to the ground. Elsewhere as on the temperate set.
         /// </summary>
         public static GroundPaint? For(GroundClass kind, TerrainSet set)
         {
             if (kind == GroundClass.Town) return set == TerrainSet.Arid ? AridTown : null;
-            if (set == TerrainSet.Arid && (kind == GroundClass.DryGrass || kind == GroundClass.Cropland)) return null;
+            if (set == TerrainSet.Arid)
+            {
+                if (kind == GroundClass.DryGrass || kind == GroundClass.FarmlandStubble) return null;
+                if (kind == GroundClass.Lawn || kind == GroundClass.FarmlandGreen) return GreenGrass;
+                // Unbounded cropland keeps the table's lighter slot 1 wash.
+            }
             if (set == TerrainSet.Alpine && kind == GroundClass.FarmlandPloughed) return null;
             return For(kind);
         }
@@ -235,6 +244,8 @@ namespace WorldEngine.Core.Ground
                 case "wetland": return GroundClass.Wetland;
                 case "wood": return GroundClass.ForestFloor;
                 case "grass":
+                    if (subclass == "grass" || subclass == "lawn" || subclass == "park" || subclass == "golf_course" || subclass == "recreation_ground")
+                        return GroundClass.Lawn;
                     return subclass == "heath" || subclass == "scrub" || subclass == "fell" ? GroundClass.DryGrass : GroundClass.None;
                 default: return null;
             }
@@ -251,6 +262,6 @@ namespace WorldEngine.Core.Ground
         /// <summary>Where OpenStreetMap features overlap, the higher rank wins.</summary>
         public static int Rank(GroundClass kind) =>
             kind == GroundClass.Sand ? 6 : kind == GroundClass.Bare ? 5 : kind == GroundClass.Wetland ? 4
-            : IsFarmland(kind) ? 3 : kind == GroundClass.None ? 2 : 1;
+            : IsFarmland(kind) ? 3 : kind == GroundClass.None || kind == GroundClass.Lawn ? 2 : 1;
     }
 }

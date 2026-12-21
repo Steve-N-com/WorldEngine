@@ -6,7 +6,7 @@ Generate; the mod downloads open map data for that place and builds its
 terrain, water, roads and street names, paths, rail and tram tracks, trees,
 ground paint, fences and hedges, and natural resources as well as the game allows.
 
-This is a beta, version 0.9.0-beta.7. Read [KNOWN_ISSUES.md](KNOWN_ISSUES.md)
+This is a beta, version 0.9.0-beta.9. Read [KNOWN_ISSUES.md](KNOWN_ISSUES.md)
 before you rely on a result.
 
 ## What you need
@@ -20,7 +20,8 @@ No other mod is needed.
 
 ## Generate a place
 
-1. Start the Map Editor with a new map.
+1. Start the Map Editor with a new map, or stay on the main menu. From the main
+   menu, **Generate** opens a new map in the editor and starts there.
 2. Press the **World Engine** button near the top right of the screen to open
    the panel.
 3. In the box that says "Place name or coordinates", type a place name, or a
@@ -62,13 +63,18 @@ The **Advanced** section, closed at first, holds the other options:
   out.
 - Look: tree density, terrain smoothing, mapped rock, scree and tidal flats,
   and the real sea floor.
-- Roads: **Parking lots (trial)** adds usable parking spaces and aisles to
+- Roads: **Left-hand traffic** follows the map centre. Check it near borders
+  and coasts. If the country is unknown, the box keeps its current value.
+  You can change it until you generate the map. Choose the same side in
+  **New Game** to keep one-way streets pointing the right way.
+  **Parking lots (trial)** adds usable parking spaces and aisles to
   mapped surface lots. "Use Road Builder roads" is shown when the Road
   Builder mod is installed (see below).
 - Developer: switches used for testing. The defaults suit players.
 
-Every option has a tooltip. Road Detail and the Advanced options are remembered
-between game sessions; the place and the Scale are not.
+Every option has a tooltip. The place, Scale and driving side belong to the
+map. World Engine remembers Road Detail and the other Advanced options
+between game sessions.
 
 ## When it has finished
 

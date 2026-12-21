@@ -95,9 +95,14 @@ namespace WorldEngine.Core.Tests
             Mix? arid = await PlanMix(TestPlaces.Davis, "BWh", "arid", "North America", forceZone: 4);
             if (arid == null) return 0;
             Check(arid.ClassShare(TreeClass.Bush) > 0.2 && arid.ClassShare(TreeClass.Bush) > 3 * davis.ClassShare(TreeClass.Bush), "arid places get many more bushes: " + arid + " against " + davis);
-            int coverBefore = davis.ByOrigin(TreeOrigin.TreeCover), coverAfter = arid.ByOrigin(TreeOrigin.TreeCover);
+            // Since the arid blend (6b10f60f, beta.6) an arid zone files its built-up land's trees as Town; Davis, without the
+            // blend, files them as TreeCover. Both are thinned by the same share, so compare the two together.
+            int coverBefore = davis.ByOrigin(TreeOrigin.TreeCover) + davis.ByOrigin(TreeOrigin.Town);
+            int coverAfter = arid.ByOrigin(TreeOrigin.TreeCover) + arid.ByOrigin(TreeOrigin.Town);
             double kept = coverAfter / (double)coverBefore;
-            Check(kept > 0.45 && kept < 0.55, "arid places keep about half the tree-cover trees: " + coverAfter + " of " + coverBefore);
+            Check(arid.ByOrigin(TreeOrigin.Town) > 0 && davis.ByOrigin(TreeOrigin.Town) == 0, "the arid blend files town trees as Town, Davis as tree cover: "
+                + arid.ByOrigin(TreeOrigin.Town) + " and " + davis.ByOrigin(TreeOrigin.Town));
+            Check(kept > 0.45 && kept < 0.55, "arid places keep about half the tree-cover and town trees: " + coverAfter + " of " + coverBefore);
             // A dropped tree-cover spot inside a park or orchard becomes that park's or orchard's tree.
             int plantedBefore = davis.ByOrigin(TreeOrigin.Park) + davis.ByOrigin(TreeOrigin.Orchard), plantedAfter = arid.ByOrigin(TreeOrigin.Park) + arid.ByOrigin(TreeOrigin.Orchard);
             Check(plantedAfter >= plantedBefore && arid.Count < davis.Count, "parks and orchards lose no tree; the map has fewer trees: " + arid.Count + " against " + davis.Count);
@@ -108,7 +113,7 @@ namespace WorldEngine.Core.Tests
             // Spots are counted before the 85% gap share and the keep-clear areas, so the thinned spots exceed the lost trees.
             int lost = davis.Count - arid.Count;
             Check(thinned!.Count >= lost && thinned.Count < 1.5 * lost / TreeScatter.TreeCoverShare, "the thinned count matches the lost trees: " + thinned.Count + " spots, " + lost + " trees");
-            return 6 + 2;
+            return 7 + 2;
         }
 
         private static async Task<int> TheSameRequestGivesTheSameMix(Mix amsterdam)

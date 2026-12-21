@@ -80,6 +80,11 @@ namespace WorldEngine.Core.Panel
         public bool RecheckBuiltRoads { get; set; } = PanelDefaults.RecheckBuiltRoads;
         public bool DiagnosticTables { get; set; } = PanelDefaults.DiagnosticTables;
         public bool ParkingLots { get; set; } = PanelDefaults.ParkingLots;
+
+        /// <summary>Per map, like the place and Scale. Never changes the player's New Game defaults.</summary>
+        public bool LeftHandTraffic { get; set; }
+        internal (double Latitude, double Longitude)? TrafficCentre { get; set; }
+        internal bool TrafficSideUnknown { get; set; }
         public bool MappedGroundPaint { get; set; } = PanelDefaults.MappedGroundPaint;
         public bool RealSeaFloor { get; set; } = PanelDefaults.RealSeaFloor;
 

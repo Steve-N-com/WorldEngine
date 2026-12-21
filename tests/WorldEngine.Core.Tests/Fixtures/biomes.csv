@@ -1,0 +1,52 @@
+Place,Lat,Lon,Expected
+Los Angeles,34.0522,-118.2437,Temperate
+Long Beach,33.77,-118.19,Temperate
+Irvine,33.685697,-117.825981,Temperate
+San Diego,32.7157,-117.1611,Temperate
+Santa Barbara,34.4208,-119.6982,Temperate
+Riverside,33.9806,-117.3755,Temperate
+Palm Springs,33.8303,-116.5453,Arid
+Bakersfield,35.3733,-119.0187,Temperate
+Fresno,36.7378,-119.7871,Temperate
+Davis,38.5449,-121.7405,Temperate
+Sacramento,38.5816,-121.4944,Temperate
+San Francisco,37.7749,-122.4194,Temperate
+Phoenix,33.4484,-112.074,Arid
+Tucson,32.2226,-110.9747,Arid
+Tucson fringe,32.22,-111.16,Arid
+Las Vegas,36.1699,-115.1398,Arid
+Albuquerque,35.0844,-106.6504,Temperate
+Denver,39.7392,-104.9903,Temperate
+Salt Lake City,40.7608,-111.891,Temperate
+Tusayan,35.97,-112.13,Temperate
+Wasatch Plateau,39.13,-111.26,Temperate
+Yosemite,37.7456,-119.5936,Alpine
+Monaco,43.7384,7.4246,Mediterranean
+Athens,37.9838,23.7275,Mediterranean
+Barcelona,41.3874,2.1686,Mediterranean
+Madrid,40.4168,-3.7038,Mediterranean
+Seville,37.3891,-5.9845,Mediterranean
+Rome,41.9028,12.4964,Mediterranean
+Tunis,36.8065,10.1815,Mediterranean
+Tel Aviv,32.0853,34.7818,Mediterranean
+Cairo,30.0444,31.2357,Temperate
+Cairo desert edge,29.95,31.6,Arid
+Dubai,25.2048,55.2708,Arid
+Riyadh,24.7136,46.6753,Arid
+Alice Springs,-23.698,133.8807,Arid
+Antofagasta,-23.65,-70.4,Arid
+Death Valley,36.46,-116.87,Arid
+Perth,-31.9523,115.8613,Temperate
+Adelaide,-34.9285,138.6007,Temperate
+Santiago de Chile,-33.4489,-70.6693,Temperate
+Cape Town,-33.9249,18.4241,Temperate
+Mexico City,19.4326,-99.1332,Temperate
+Lima,-12.0464,-77.0428,Arid
+Karachi,24.8607,67.0011,Arid
+Tehran,35.6892,51.389,Temperate
+Ankara,39.9334,32.8597,Temperate
+Amsterdam,52.3676,4.9041,Temperate
+New York,40.7128,-74.006,Temperate
+Chongqing,29.563,106.5516,Temperate
+Honolulu,21.3099,-157.8581,Temperate
+Innsbruck,47.2692,11.4041,Alpine

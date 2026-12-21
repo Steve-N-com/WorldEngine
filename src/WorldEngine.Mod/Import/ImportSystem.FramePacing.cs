@@ -50,6 +50,12 @@ namespace WorldEngine.Mod.Import
         public static bool NarrowOverlaps { get; private set; } = true;
         public static bool RailPermanent { get; private set; } = true;
         public static int PermanentPerFrame { get; private set; } = 500000;
+        private const int DefaultParkingBatch = 1_024;
+        /// <summary>Ticket #125 measurement (parkingbatch=N): parking stall markings placed a frame.</summary>
+        public static int ParkingStallsPerFrame { get; private set; } = DefaultParkingBatch;
+
+        // Repeat medianway=<OSM approach way id> to limit the trial to selected crossings.
+        internal static readonly List<string> MedianWays = new List<string>();
 
         /// <summary>Reads the file; returns what it set, for the log.</summary>
         public static string Read(string folder)
@@ -62,7 +68,9 @@ namespace WorldEngine.Mod.Import
             // contacts=relieve: issue #81's relief of road surfaces running into a road they do not join (off by default).
             bool relieve = false;
             PreviewMappedGroundPaint = null;
+            WorldEngine.Core.Import.ParkingAreas.ResetLimits(); ParkingStallsPerFrame = DefaultParkingBatch;
             SignBuilderSurvivalPoint = null;
+            MedianWays.Clear();
             PreviewBathymetry = null;
             Environment.SetEnvironmentVariable("WORLDENGINE_RELIEVE_CONTACTS", null);
             var set = new List<string>();
@@ -79,6 +87,11 @@ namespace WorldEngine.Mod.Import
                     if (name == "vsync" && value == "keep") { KeepVSync = true; set.Add("vsync=keep"); }
                     else if (name == "unchanged" && value == "alone") { UnchangedAlone = true; set.Add("unchanged=alone"); }
                     else if (name == "unchanged" && value == "near") { UnchangedAlone = true; UnchangedNear = true; set.Add("unchanged=near"); }
+                    else if (name == "medianway" && long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long way) && way > 0)
+                    {
+                        MedianWays.Add("osm:way:" + way.ToString(CultureInfo.InvariantCulture));
+                        set.Add("medianway=" + value);
+                    }
                     else if (name == "contacts" && value == "relieve") { relieve = true; set.Add("contacts=relieve"); }
                     else if (name == "roads" && value == "tool") { RoadsPermanent = false; set.Add("roads=tool"); }
                     else if (name == "forks" && float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float forkLength) && forkLength >= 0f && forkLength <= 400f)
@@ -97,6 +110,16 @@ namespace WorldEngine.Mod.Import
                     else if (name == "parking" && value == "on") { WorldEngine.Core.Import.ParkingAreas.Enabled = true; set.Add("parking=on"); }
                     else if (name == "parking" && value == "build") { WorldEngine.Core.Import.ParkingAreas.Enabled = true; WorldEngine.Core.Import.ParkingAreas.BuildOne = true; set.Add("parking=build"); }
                     else if (name == "parking" && value == "all") { WorldEngine.Core.Import.ParkingAreas.Enabled = true; WorldEngine.Core.Import.ParkingAreas.BuildAll = true; set.Add("parking=all"); }
+                    else if ((name == "parkinglots" || name == "parkingstalls" || name == "parkingperlot" || name == "parkingbatch")
+                        && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parkingValue) && parkingValue >= 1 && parkingValue <= 1_000_000)
+                    {
+                        if (name == "parkinglots") WorldEngine.Core.Import.ParkingAreas.TrialLotLimit = parkingValue;
+                        else if (name == "parkingstalls") WorldEngine.Core.Import.ParkingAreas.TrialStallLimit = parkingValue;
+                        else if (name == "parkingperlot") WorldEngine.Core.Import.ParkingAreas.TrialStallsPerLotLimit = parkingValue;
+                        else ParkingStallsPerFrame = Math.Min(parkingValue, 4096);
+                        set.Add(name + "=" + parkingValue.ToString(CultureInfo.InvariantCulture));
+                    }
+                    else if (name == "parkingorder" && value == "smallest") { WorldEngine.Core.Import.ParkingAreas.SmallestFirst = true; set.Add("parkingorder=smallest"); }
                     else if (name == "waterlook" && value == "off") { WorldEngine.Core.Import.WaterLook.Enabled = false; set.Add("waterlook=off"); }
                     else if (name == "wind" && value == "on") { WorldEngine.Core.Import.ClimatePlan.WindEnabled = true; set.Add("wind=on"); }
                     else if (name == "mappedground" && (value == "on" || value == "off")) { PreviewMappedGroundPaint = value == "on"; set.Add("mappedground=" + value); }
@@ -152,6 +175,8 @@ namespace WorldEngine.Mod.Import
             {
                 KeepVSync = false; BatchSize = 0; UnchangedAlone = false; UnchangedNear = false; RoadsPermanent = true; PathsPermanent = true; RailPermanent = true; PermanentPerFrame = 500000; Bridge.PermanentRoadSystem.SpreadCapMetres = 0f; WorldEngine.Core.Import.RoadSpread.CapMetres = 8d; WorldEngine.Core.Import.RoadSpread.SnapMetres = 6d; WorldEngine.Core.Import.RoadSpread.Narrow = true; WorldEngine.Core.Import.RoadSpread.Rounds = 12; WorldEngine.Core.Import.DoubledRoads.Enabled = true; Bridge.PermanentRoadSystem.ForkMoveMetres = 2.5f; Bridge.PermanentRoadSystem.StackMetres = 5d; Bridge.PermanentRoadSystem.SnapMetres = 0f; NarrowOverlaps = true; Bridge.PermanentRoadSystem.SpreadRounds = 12; Bridge.PermanentRoadSystem.ForkLengthMetres = 0f;
                 SignBuilderSurvivalPoint = null;
+                WorldEngine.Core.Import.ParkingAreas.ResetLimits(); ParkingStallsPerFrame = DefaultParkingBatch;
+                MedianWays.Clear();
                 return "unreadable (" + ex.Message + ")";
             }
             if (relieve) Environment.SetEnvironmentVariable("WORLDENGINE_RELIEVE_CONTACTS", "1");

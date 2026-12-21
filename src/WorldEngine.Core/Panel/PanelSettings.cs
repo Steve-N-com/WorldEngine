@@ -7,8 +7,8 @@ using WorldEngine.Core.Import;
 namespace WorldEngine.Core.Panel
 {
     /// <summary>
-    /// The panel settings remembered between game sessions (ticket #84): the Road Detail and every
-    /// Advanced option. The place and the Scale are not remembered, so each new map starts clean at
+    /// The panel settings remembered between game sessions (ticket #84): the Road Detail and shared
+    /// Advanced options. The place, traffic side and Scale belong to the map. Each new map starts at
     /// 100%. The Mod reads and writes the text in its data folder; a missing, unreadable or partly
     /// unknown file gives the defaults for whatever it does not state.
     /// </summary>

@@ -48,12 +48,149 @@ namespace WorldEngine.Core.Tests
         /// <summary>Ticket-126: only the parallel-arm checks.</summary>
         public static async Task<int> ParallelArms()
         {
-            int checks = await ParkingRowsMergedOntoOneJunctionKeepOneRow();
+            int checks = await DividedCrossing(15.4, keepSeparate: true);
+            checks += await DividedCrossing(12.37, keepSeparate: true);
+            checks += await DividedCrossing(11.9, keepSeparate: false);
+            checks += await DividedCrossing(10, keepSeparate: false);
+            checks += await DividedCrossing(15.4, keepSeparate: false, roadClass: "trunk");
+            checks += await RestrictedMedian(50, keepSeparate: true);
+            checks += await RestrictedMedian(21, keepSeparate: false);
+            checks += await RestrictedMedian(50, keepSeparate: false, gap: 12.37);
+            checks += await MedianBesideAlley();
+            checks += await SingleMedian(false, enabled: false);
+            checks += await SingleMedian(false);
+            checks += await SingleMedian(true, wideAvailable: false);
+            checks += await SingleMedian(true);
+            checks += await ParkingRowsMergedOntoOneJunctionKeepOneRow();
             checks += await PublicStreetsAlongsideEachOtherAreNeverLeftOut();
             checks += await DeadEndRowsAreLeftOutOnlyWhereTheyLieOnEachOther(6, oneKept: true);
             checks += await DeadEndRowsAreLeftOutOnlyWhereTheyLieOnEachOther(14, oneKept: false);
             Console.WriteLine("Parallel-arm tests: PASS (" + checks + " checks)");
             return checks;
+        }
+
+        private static async Task<int> DividedCrossing(double gap, bool keepSeparate, string roadClass = "primary")
+        {
+            // The carriageways diverge farther along the boulevard. At this crossing their
+            // centre lines are just short of the game's minimum connected edge length.
+            var boulevard = new[] { ("highway", roadClass), ("name", "Boulevard"), ("oneway", "yes"), ("lanes", "2") };
+            var osm = new SyntheticOsm()
+                .Node(1, -14, 250).Node(2, -gap / 2, 0).Node(3, -14, -250)
+                .Node(4, 14, -250).Node(5, gap / 2, 0).Node(6, 14, 250)
+                .Node(7, -200, 0).Node(8, 200, 0)
+                .Way(10, boulevard, 1, 2, 3).Way(11, boulevard, 4, 5, 6)
+                .Way(12, "tertiary", 7, 2, 5, 8);
+            var (plan, report) = await osm.PlanAsync();
+            var crossing = plan!.Submissions.Where(p => p.SourceId == "osm:way:12").ToArray();
+            if (roadClass == "trunk")
+            {
+                Check(!report.Entries.Any(e => e.Reason.Contains("median crossing")),
+                    "a cross street must not move a trunk road graded as a highway");
+                return 1;
+            }
+            if (!keepSeparate)
+            {
+                Check(crossing.Length == 2 && crossing[0].EndEndpoint == crossing[1].StartEndpoint,
+                    "a median too narrow for a small adjustment keeps the connected junction");
+                return 1;
+            }
+            Check(crossing.Length == 3, "the cross street still spans the median: " + Describe(report));
+            var link = crossing.Single(p => Math.Abs(p.Start.X) < 20 && Math.Abs(p.End.X) < 20);
+            Check(Distance(link.Start, link.End) >= 16.32 && Math.Abs(link.Start.X + link.End.X) < 0.1,
+                "the connector fits without dragging the boulevard to one side");
+            foreach (string end in new[] { link.StartEndpoint, link.EndEndpoint })
+                Check(plan.Submissions.Count(p => p.StartEndpoint == end || p.EndEndpoint == end) == 4,
+                    "both directions of the cross street meet the carriageway");
+            Check(report.Entries.Any(e => e.Outcome == Outcome.Approximated && e.Reason.Contains("median crossing")),
+                "the crossing adjustment is reported");
+            return 5;
+        }
+
+        private static async Task<int> RestrictedMedian(double approach, bool keepSeparate, double gap = 13.3)
+        {
+            // A no-U-turn runs via the cross street. Keep that exact way and both
+            // junctions when the surrounding blocks can accommodate the crossing.
+            var boulevard = new[] { ("highway", "primary"), ("name", "Boulevard"), ("oneway", "yes"), ("lanes", "2") };
+            var osm = new SyntheticOsm()
+                .Node(1, -14, 100).Node(2, -gap / 2, 0).Node(3, -14, -100)
+                .Node(4, 14, -100).Node(5, gap / 2, 0).Node(6, 14, 100)
+                .Node(7, -gap / 2 - approach, 0).Node(8, 100, 0)
+                .Way(10, boulevard, 1, 2, 3).Way(11, boulevard, 4, 5, 6)
+                .Way(12, "tertiary", 7, 2).Way(13, "tertiary", 2, 5).Way(14, "tertiary", 5, 8)
+                .NoUTurnViaWay(100, 10, 13, 11);
+            var (plan, report) = await osm.PlanAsync();
+            if (!keepSeparate)
+            {
+                Check(!report.Entries.Any(e => e.Reason.Contains("median crossing")),
+                    "a short approach or excessive shift rules out expanding a restricted crossing");
+                return 1;
+            }
+            RoadSubmission? link = plan!.Submissions.SingleOrDefault(s => s.SourceId == "osm:way:13");
+            Check(link != null, "the restriction's via way survives: " + Describe(report));
+            Check(link!.StartEndpoint.StartsWith("osm:node:2:") && link.EndEndpoint.StartsWith("osm:node:5:"),
+                "the via way retains its mapped endpoints in order");
+            Check(plan.Submissions.Any(s => s.SourceId == "osm:way:10" && s.EndEndpoint == link.StartEndpoint)
+                && plan.Submissions.Any(s => s.SourceId == "osm:way:11" && s.StartEndpoint == link.EndEndpoint),
+                "the mapped from and to ways still join the via way");
+            return 3;
+        }
+
+        private static async Task<int> SingleMedian(bool dividedCrossStreet, bool enabled = true, bool wideAvailable = true)
+        {
+            int lanes = dividedCrossStreet ? 3 : 2;
+            var avenue = new[] { ("highway", "primary"), ("name", "Avenue"), ("oneway", "yes"), ("lanes", lanes.ToString()) };
+            var cross = new[] { ("highway", "secondary"), ("name", "Cross"), ("oneway", "yes"), ("lanes", "2") };
+            var osm = new SyntheticOsm()
+                .Node(1, -85, -12).Node(2, -9.7, -6).Node(3, 9.7, -6).Node(4, 85, -12)
+                .Node(5, 85, 12).Node(6, 9.7, 6).Node(7, -9.7, 6).Node(8, -85, 12)
+                .Node(9, -11, 85).Node(10, -11, -85).Node(11, 11, -85).Node(12, 11, 85);
+            if (dividedCrossStreet)
+                osm.Way(10, avenue, 1, 2, 3, 4).Way(11, avenue, 5, 6, 7, 8)
+                    .Way(12, cross, 9, 7, 2, 10).Way(13, cross, 11, 3, 6, 12);
+            else
+                osm.Way(10, avenue, 1, 2, 4).Way(11, avenue, 5, 7, 8).Way(12, "secondary", 9, 7, 2, 10);
+            var catalogue = RoadsLayerTests.FixtureCatalogue().WithRoadBuilderTypes(
+                (wideAvailable ? RoadBuilderRecipe.All.Append(RoadBuilderRecipe.WideMedian) : RoadBuilderRecipe.All)
+                    .Select(r => RoadBuilderRecipeTests.Observed(r)),
+                enabled ? new[] { "osm:way:10" } : Array.Empty<string>());
+            var (plan, report) = await osm.PlanAsync(catalogue);
+            var roads = plan!.Submissions;
+            var median = roads.Where(p => p.PrefabId.Contains($"arterial-{lanes}-plus-{lanes}-median")).ToArray();
+            if (!enabled || !wideAvailable)
+            {
+                Check(!roads.Any(p => p.PrefabId.Contains("-median")), "a disabled or unavailable trial must not substitute a narrower median");
+                return 1;
+            }
+            Check(median.Length == (dividedCrossStreet ? 3 : 2), "continuous divided street across the junction: "
+                + string.Join(", ", roads.Select(p => p.Name + " " + p.PrefabId)) + Describe(report));
+            Check(Connected(roads, osm.At(-85, -12), osm.At(85, -12)) && Connected(roads, osm.At(85, 12), osm.At(-85, 12))
+                && Connected(roads, osm.At(-11, 85), osm.At(-11, -85)), "both directions and the crossing stay connected");
+            Check(GameShape.Predict(roads, GameShape.Nets(catalogue, FoldRepair.DefaultNodeOffsetMetres)).Count == 0,
+                "no folded outlines at the crossing or its transitions");
+            Check(report.Entries.Any(e => e.Outcome == Outcome.Approximated && e.Reason.Contains("Road Builder median")), "reported median");
+            return 4;
+        }
+
+        private static async Task<int> MedianBesideAlley()
+        {
+            var boulevard = new[] { ("highway", "primary"), ("name", "Boulevard"), ("oneway", "yes"), ("lanes", "2") };
+            var osm = new SyntheticOsm()
+                .Node(1, -14, 100).Node(2, -7, 0).Node(3, -14, -100)
+                .Node(4, 14, -100).Node(5, 7, 0).Node(6, 8, 100)
+                .Node(7, 22.6, 0).Node(8, 100, 0).Node(9, 22.6, 70)
+                .Way(10, boulevard, 1, 2, 3).Way(11, boulevard, 4, 5, 6)
+                .Way(12, "unclassified", 2, 5, 7, 8).Way(13, "service", 7, 9);
+            ImportResult result = await osm.PlanLayersAsync(DetailLevel.Everything, Layer.Roads);
+            var roads = result.Plan.Roads!.Submissions;
+            var street = roads.Where(p => p.SourceId == "osm:way:12").ToArray();
+            Check(street.Length == 3 && street.All(p => Distance(p.Start, p.End) >= 16.32),
+                "both the crossing and the block up to the alley must fit");
+            RoadSubmission alley = roads.Single(p => p.SourceId == "osm:way:13");
+            Check(Distance(alley.Start, osm.At(22.6, 0)) <= 2.25 && street.Count(p =>
+                p.StartEndpoint == alley.StartEndpoint || p.EndEndpoint == alley.StartEndpoint) == 2,
+                "the alley stays on the cross street, near its mapped position");
+            Check(Connected(roads, osm.At(-14, 100), osm.At(22.6, 70)), "the far carriageway can reach the alley");
+            return 3;
         }
 
         private static async Task<int> DistinctNodesAtOnePositionBecomeOneJunction()
@@ -753,6 +890,15 @@ namespace WorldEngine.Core.Tests
                 foreach (long w in ways) _ways.Append("<member type=\"way\" ref=\"").Append(w.ToString(CultureInfo.InvariantCulture)).Append("\" role=\"\"/>\n");
                 foreach (var t in tags) _ways.Append("<tag k=\"").Append(t.Key).Append("\" v=\"").Append(t.Value).Append("\"/>\n");
                 _ways.Append("</relation>\n");
+                return this;
+            }
+
+            public SyntheticOsm NoUTurnViaWay(long id, long from, long via, long to)
+            {
+                _ways.Append(FormattableString.Invariant($"<relation id=\"{id}\">"));
+                foreach (var (role, way) in new[] { ("from", from), ("via", via), ("to", to) })
+                    _ways.Append(FormattableString.Invariant($"<member type=\"way\" ref=\"{way}\" role=\"{role}\"/>"));
+                _ways.Append("<tag k=\"type\" v=\"restriction\"/><tag k=\"restriction\" v=\"no_u_turn\"/></relation>\n");
                 return this;
             }
 

@@ -14,17 +14,22 @@ namespace WorldEngine.Core.Import
         // Keep the mapped junction and the other end. Only the lesser arm may give way.
         internal static RoadAlternative? TurnShallowJoin(RoadSubmission piece, bool start, IReadOnlyList<RoadSubmission> arms,
             Func<RoadSubmission, double> width, Func<RoadSubmission, int> rank, IReadOnlyList<RoadPoint> mapped,
-            Func<RoadSubmission, bool>? fits = null)
+            Func<RoadSubmission, bool>? fits = null) =>
+            ShallowTurns(piece, start, arms, width, rank, mapped, WiderAngles, fits).LastOrDefault();
+
+        internal static IEnumerable<RoadAlternative> ShallowTurns(RoadSubmission piece, bool start, IReadOnlyList<RoadSubmission> arms,
+            Func<RoadSubmission, double> width, Func<RoadSubmission, int> rank, IReadOnlyList<RoadPoint> mapped,
+            IEnumerable<double> angles, Func<RoadSubmission, bool>? fits = null)
         {
             string node = start ? piece.StartEndpoint : piece.EndEndpoint;
             RoadPoint pivot = start ? piece.Start : piece.End;
             RoadPoint h = start ? piece.Control1 : piece.Control2;
             var heading = new RoadPoint(h.X - pivot.X, h.Z - pivot.Z);
-            if (mapped.Count < 2 || Distance(pivot, h) < RoadsRetry.LengthToleranceMetres || piece.StartEndpoint == piece.EndEndpoint) return null;
+            if (mapped.Count < 2 || Distance(pivot, h) < RoadsRetry.LengthToleranceMetres || piece.StartEndpoint == piece.EndEndpoint) yield break;
             var near = arms.Where(a => a != piece && a.SourceId != piece.SourceId && Meets(a, node))
                 .Select(a => (Road: a, Angle: Angle(heading, Away(a, node))))
                 .OrderBy(a => Math.Abs(a.Angle)).FirstOrDefault();
-            if (near.Road == null || rank(piece) <= rank(near.Road) || Math.Abs(near.Angle) >= ShallowRadians) return null;
+            if (near.Road == null || rank(piece) <= rank(near.Road) || Math.Abs(near.Angle) >= ShallowRadians) yield break;
 
             string far = start ? piece.EndEndpoint : piece.StartEndpoint;
             double own = width(piece), other = width(near.Road);
@@ -35,10 +40,9 @@ namespace WorldEngine.Core.Import
             double side = near.Angle == 0 ? Math.Sign(Angle(Away(near.Road, node),
                 new RoadPoint((start ? piece.End.X : piece.Start.X) - pivot.X, (start ? piece.End.Z : piece.Start.Z) - pivot.Z)))
                 : -Math.Sign(near.Angle);
-            if (side == 0) return null;
-            RoadAlternative? best = null;
+            if (side == 0) yield break;
             double leastOverlap = before - Clearance.SampleMetres;
-            foreach (double degrees in WiderAngles)
+            foreach (double degrees in angles)
             {
                 double radians = side * (degrees * Math.PI / 180d - Math.Abs(near.Angle));
                 if (side * radians <= 0) continue;
@@ -60,10 +64,9 @@ namespace WorldEngine.Core.Import
                 string at = start ? "start" : "end";
                 double moved = Distance(h, handle) * 4d / 9d;
                 string neighbour = near.Road.Name.Length == 0 ? near.Road.Feature : near.Road.Name;
-                best = new RoadAlternative(piece, candidate, FormattableString.Invariant(
+                yield return new RoadAlternative(piece, candidate, FormattableString.Invariant(
                     $"turns its {at} {Math.Abs(turn) * 180d / Math.PI:0.#} degrees away from {neighbour}, moving its course up to {moved:0.0} m to make room at the junction"));
             }
-            return best;
         }
 
         private static double SharedOutlineRun(RoadSubmission piece, bool start, RoadSubmission neighbour, double reach)

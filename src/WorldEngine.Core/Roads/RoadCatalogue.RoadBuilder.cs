@@ -50,6 +50,8 @@ namespace WorldEngine.Core.Roads
             RoadType? best = null;
             foreach (RoadType type in RoadBuilderTypes)
             {
+                // The experimental six-lane section is reserved for the selected crossings.
+                if (type.HasMedian && type.ForwardLanes == 3 && type.PrefabId.EndsWith(RoadBuilderRecipe.WideMedian.Id, StringComparison.Ordinal)) continue;
                 if (!type.BuildsOnGround || type.UpgradeOnly || type.Highway || type.OneWay != oneWay
                     || !type.ForwardLanes.HasValue || !type.BackwardLanes.HasValue
                     || level > 0 && !type.SupportsElevated || level < 0 && !type.SupportsTunnel

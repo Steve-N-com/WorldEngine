@@ -37,6 +37,22 @@ namespace WorldEngine.Core.Tests
             Check(exact <= 40 && real.Stalls.Count == 4 * 20, "a tight real lot keeps its four rows with the game's larger stall (" + exact + " exact, " + real.Stalls.Count + " with the allowances)");
             Check(real.Stalls.All(st => real.Aisles.All(x => Math.Abs(st.Centre.Z - x.A.Z) < 1d || Math.Abs(st.Centre.Z - x.A.Z) >= game.AisleWidth / 2d + game.StallDepth / 2d - 1e-6)), "the allowances do not move a stall into an aisle");
 
+            // Two ordinary rows and a wide service drive through the same parking lot.
+            RoadPoint[] mixed = { P(0, 0), P(120, 0), P(120, 34), P(0, 34) };
+            RoadPoint[][] drives = { new[] { P(1, 8.2), P(119, 8.2) }, new[] { P(1, 25.6), P(119, 25.6) },
+                new[] { P(60, 0), P(60, 34) } };
+            var widths = ParkingLots.Layout(mixed, drives, loose, (a, b) => a.X == b.X ? 22 : 6);
+            var rows = widths.Stalls.Where(st => Math.Abs(st.HeadingZ) > 0.99).ToArray();
+            Check(rows.Length >= 120 && rows.All(st => Math.Abs(st.Reach - 5.95) < 1e-6),
+                "ordinary rows keep their own width beside a wide drive");
+            Check(rows.All(st => Math.Abs(st.Centre.X - 60) >= 11 + loose.StallWidth / 2 - 0.01),
+                "ordinary rows stay clear of the whole wide drive");
+            var along = ParkingLots.Layout(mixed, new[] { new[] { P(1, 17), P(60, 17), P(119, 17) } },
+                loose, (a, b) => a.X < 60 ? 6 : 14);
+            Check(along.Stalls.Any(st => st.Centre.X < 60) && along.Stalls.Any(st => st.Centre.X > 60)
+                && along.Stalls.All(st => Math.Abs(st.Reach - (st.Centre.X < 60 ? 5.95 : 9.95)) < 1e-6),
+                "a change of width along one drive splits the rows and keeps attachment reach local");
+
             // An L shape: stalls stay out of the missing corner.
             RoadPoint[] ell = { P(0, 0), P(70, 0), P(70, 20), P(30, 20), P(30, 52), P(0, 52) };
             ParkingLotLayout bent = ParkingLots.Layout(ell);
@@ -84,17 +100,49 @@ namespace WorldEngine.Core.Tests
             Check(areas.Areas[0].Layout.Aisles.Count == 1 && areas.Areas[0].Layout.Aisles[0].Mapped && areas.Areas[0].Layout.Stalls.Count > 20, "the lot is laid out on its mapped aisle");
             Check(areas.ReportLine().Contains("1 mapped surface lots") && areas.ReportLine().Contains("1 parking buildings"), "the report line counts them: " + areas.ReportLine());
 
+            Check(ParkingAreas.DefaultLotLimit == 280 && ParkingAreas.DefaultStallLimit == 96_000 && ParkingAreas.DefaultStallsPerLotLimit == 1_500,
+                "the parking trial budgets lots, total stalls and stalls per lot");
             var crowded = new ParkingAreas.RawParking();
-            for (int id = 1; id <= ParkingAreas.TrialLotLimit + 1; id++)
-                crowded.Lots[id] = rectangle;
-            long largest = ParkingAreas.TrialLotLimit + 2;
+            for (int id = 1; id <= 5; id++) crowded.Lots[id] = rectangle;
+            const long largest = 6;
             crowded.Lots[largest] = rectangle.Select(p => P(2 * p.X, 2 * p.Z)).ToArray();
+            crowded.Lots[7] = rectangle.Select(p => P(p.X / 100, p.Z / 100)).ToArray();
             ParkingAreas largeTrial = ParkingAreas.Build(crowded, System.Threading.CancellationToken.None);
-            ParkingAreas limitedTrial = largeTrial.LimitTrial();
-            Check(limitedTrial.Areas.Count == ParkingAreas.TrialLotLimit && largeTrial.OutsideTrialLimit == 2,
-                "the parking trial reports the lots beyond its cap");
-            Check(limitedTrial.Areas[0].WayId == largest && limitedTrial.Areas[1].WayId == 1,
-                "the largest lot gets priority, with a stable order for equal sizes");
+            try
+            {
+                ParkingAreas.TrialLotLimit = 4;
+                ParkingAreas limitedTrial = largeTrial.LimitTrial();
+                Check(limitedTrial.Areas.Count == 4 && largeTrial.OutsideTrialLimit == 2 && largeTrial.LayoutSkipped == 1,
+                    "the parking trial separates unusable lots from lots beyond its cap");
+                Check(limitedTrial.Areas[0].WayId == largest && limitedTrial.Areas[1].WayId == 1,
+                    "the largest lot gets priority, with a stable order for equal sizes");
+                var results = new System.Collections.Generic.Dictionary<long, (int, string)>
+                {
+                    [largest] = (120, "120 linked stalls"), [1] = (0, "no usable pavement")
+                };
+                string[] lotNotes = largeTrial.TrialNotes(results, "stall limit reached").ToArray();
+                Check(lotNotes.Length == 7 && lotNotes[0].EndsWith("osm:way:1: Skipped, no usable pavement", StringComparison.Ordinal)
+                    && lotNotes[1].EndsWith("Skipped, stall limit reached", StringComparison.Ordinal)
+                    && lotNotes[4].EndsWith("Skipped, outside the trial limit", StringComparison.Ordinal)
+                    && lotNotes[5].EndsWith("Built, 120 linked stalls", StringComparison.Ordinal)
+                    && lotNotes[6].EndsWith("Skipped, " + largeTrial.Areas[6].Layout.Skipped, StringComparison.Ordinal),
+                    "each mapped surface lot has its own outcome and reason, including layout and game failures");
+                var report = new ImportReport(new[] { new LayerReport(Layer.Roads, Array.Empty<ReportEntry>()) })
+                    .WithNote(Layer.Roads, "Parking totals").WithNotes(Layer.Roads, lotNotes);
+                Check(report.Layers.Single().Entries.Count == 0 && lotNotes.All(n => report.ToText().Contains(n) && report.ToJson().Contains(n))
+                    && report.ToSummaryText(10).Contains("Parking totals") && !report.ToSummaryText(10).Contains("osm:way:"),
+                    "the saved reports list lots without inflating the road counts or the panel");
+
+                ParkingAreas.TrialLotLimit = 3; ParkingAreas.SmallestFirst = true;
+                ParkingAreas smallest = largeTrial.LimitTrial();
+                Check(smallest.Areas.Count == 3 && smallest.Areas.All(a => a.WayId != largest) && largeTrial.OutsideTrialLimit == largeTrial.Areas.Count - largeTrial.LayoutSkipped - 3,
+                    "smallest first fills the lot limit without the largest lot and counts the rest as outside the limit");
+                ParkingAreas.SmallestFirst = false; ParkingAreas.TrialStallLimit = 1;
+                Check(largeTrial.LimitTrial().Areas.Count == 1, "a stall budget reached by the first lot stops the selection");
+            }
+            finally { ParkingAreas.ResetLimits(); }
+            Check(ParkingAreas.TrialLotLimit == ParkingAreas.DefaultLotLimit && ParkingAreas.TrialStallLimit == ParkingAreas.DefaultStallLimit && !ParkingAreas.SmallestFirst,
+                "the limits go back to the defaults");
 
             // Aisle roads for lots the roads leave without one. A street runs 20 m south of a lot with no mapped aisle;
             // a second such lot lies a kilometre from any street; a third has a mapped aisle the roads did not build.

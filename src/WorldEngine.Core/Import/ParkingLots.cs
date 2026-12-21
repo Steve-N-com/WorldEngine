@@ -26,7 +26,12 @@ namespace WorldEngine.Core.Import
     /// <summary>One stall: its centre and the direction a car drives into it (unit vector, away from the aisle).</summary>
     public readonly struct ParkingStall
     {
-        public ParkingStall(RoadPoint centre, double headingX, double headingZ) { Centre = centre; HeadingX = headingX; HeadingZ = headingZ; }
+        public ParkingStall(RoadPoint centre, double headingX, double headingZ, double reach)
+        {
+            Centre = centre; HeadingX = headingX; HeadingZ = headingZ; Reach = reach;
+        }
+        /// <summary>Distance from this stall's centre to the centre of its own aisle.</summary>
+        public double Reach { get; }
         public RoadPoint Centre { get; }
         public double HeadingX { get; }
         public double HeadingZ { get; }
@@ -35,7 +40,8 @@ namespace WorldEngine.Core.Import
     /// <summary>A drive lane inside a lot, as a straight piece.</summary>
     public readonly struct ParkingAisle
     {
-        public ParkingAisle(RoadPoint a, RoadPoint b, bool mapped) { A = a; B = b; Mapped = mapped; }
+        public ParkingAisle(RoadPoint a, RoadPoint b, bool mapped, double width = 0) { A = a; B = b; Mapped = mapped; Width = width; }
+        public double Width { get; }
         public RoadPoint A { get; }
         public RoadPoint B { get; }
         /// <summary>True when the aisle is a mapped one, false when the layout drew it.</summary>
@@ -66,7 +72,8 @@ namespace WorldEngine.Core.Import
     /// </summary>
     public static class ParkingLots
     {
-        public static ParkingLotLayout Layout(IReadOnlyList<RoadPoint> outline, IReadOnlyList<IReadOnlyList<RoadPoint>>? mappedAisles = null, ParkingSpec? spec = null)
+        public static ParkingLotLayout Layout(IReadOnlyList<RoadPoint> outline, IReadOnlyList<IReadOnlyList<RoadPoint>>? mappedAisles = null,
+            ParkingSpec? spec = null, Func<RoadPoint, RoadPoint, double>? driveWidth = null)
         {
             spec ??= new ParkingSpec();
             RoadPoint[] ring = Ring(outline);
@@ -98,8 +105,14 @@ namespace WorldEngine.Core.Import
                         if (run.Count != 0) { runs.Add(run); run = new List<ParkingAisle>(); }
                         continue;
                     }
-                    var piece = new ParkingAisle(a, b, mapped);
-                    if (run.Count != 0 && Math.Abs(Turn(Angle(piece) - Angle(run[0]), 2d * Math.PI)) > RunBend) { runs.Add(run); run = new List<ParkingAisle>(); }
+                    // A wide entrance or through road must not set the width of every row in the lot.
+                    double width = mapped && driveWidth != null ? Math.Max(spec.AisleWidth, driveWidth(a, b)) : spec.AisleWidth;
+                    var piece = new ParkingAisle(a, b, mapped, width);
+                    if (run.Count != 0 && (width != run[0].Width || Math.Abs(Turn(Angle(piece) - Angle(run[0]), 2d * Math.PI)) > RunBend))
+                    {
+                        runs.Add(run);
+                        run = new List<ParkingAisle>();
+                    }
                     run.Add(piece);
                     aisles.Add(piece);
                 }
@@ -122,7 +135,6 @@ namespace WorldEngine.Core.Import
             var rows = new List<List<ParkingStall>>();
             var stalls = new List<ParkingStall>();
             var grids = new List<(double Angle, RoadPoint Origin)>();
-            double clear = spec.AisleWidth / 2d - 0.01d;
             foreach (List<ParkingAisle> run in ordered)
             {
                 RoadPoint first = run[0].A, last = run[run.Count - 1].B;
@@ -160,7 +172,7 @@ namespace WorldEngine.Core.Import
                         // square to the axis stepped sideways at each neighbour, a saw-tooth row.
                         double len = Math.Sqrt(1d + fitB * fitB), rx = (ux - fitB * uz) / len, rz = (uz + fitB * ux) / len;
                         double nx = -rz * side, nz = rx * side;
-                        double reach = spec.AisleWidth / 2d + spec.StallDepth / 2d;
+                        double reach = run[0].Width / 2d + spec.StallDepth / 2d;
                         // Near-parallel rows share one grid of stalls, so back-to-back rows of neighbouring aisles line up stripe to stripe.
                         // The longest run of a direction sets it. A grid is a point its lines pass through, read along the row itself (r):
                         // a row traced the other way or a degree askew still lands on lines square to it. With a grid per exact run
@@ -185,9 +197,9 @@ namespace WorldEngine.Core.Import
                         double across = fitA + fitB * at;
                         var centre = new RoadPoint(ux * at - uz * across + nx * reach, uz * at + ux * across + nz * reach);
                         if (!StallFits(ring, centre, rx, rz, nx, nz, spec)) continue;
-                        if (TouchesAisle(aisles, run, centre, rx, rz, nx, nz, clear, spec)) continue;
+                        if (TouchesAisle(aisles, run, centre, rx, rz, nx, nz, spec)) continue;
                         if (stalls.Any(s => Overlaps(s, centre, rx, rz, spec))) continue;
-                        var stall = new ParkingStall(centre, nx, nz);
+                        var stall = new ParkingStall(centre, nx, nz, reach);
                         row.Add(stall);
                         stalls.Add(stall);
                     }
@@ -452,7 +464,7 @@ namespace WorldEngine.Core.Import
         }
 
         /// <summary>True when the stall's rectangle reaches into the drive width of an aisle that is not of its own run.</summary>
-        private static bool TouchesAisle(List<ParkingAisle> aisles, List<ParkingAisle> own, RoadPoint centre, double ux, double uz, double nx, double nz, double clear, ParkingSpec spec)
+        private static bool TouchesAisle(List<ParkingAisle> aisles, List<ParkingAisle> own, RoadPoint centre, double ux, double uz, double nx, double nz, ParkingSpec spec)
         {
             double hw = spec.StallWidth / 2d, hd = spec.StallDepth / 2d;
             foreach (ParkingAisle aisle in aisles)
@@ -460,6 +472,7 @@ namespace WorldEngine.Core.Import
                 bool mine = false;
                 foreach (ParkingAisle piece in own) mine |= piece.A.X == aisle.A.X && piece.A.Z == aisle.A.Z && piece.B.X == aisle.B.X && piece.B.Z == aisle.B.Z;
                 if (mine) continue;
+                double clear = aisle.Width / 2d - 0.01d;
                 for (int i = -1; i <= 1; i++)
                     for (int j = -1; j <= 1; j++)
                     {

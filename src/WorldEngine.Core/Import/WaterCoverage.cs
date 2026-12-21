@@ -31,6 +31,59 @@ namespace WorldEngine.Core.Import
         /// <summary>At least this share held is built; at least <see cref="ApproximatedShare"/> is approximated; less is skipped.</summary>
         public const double BuiltShare = 0.7, ApproximatedShare = 0.2;
 
+        // Compare the same locations twice. A river draining into a lake can leave total volume
+        // unchanged. Ignore small ripples, but keep waiting if over 5% change by more than 10 cm.
+        public static bool Settled(IReadOnlyList<float> before, IReadOnlyList<float> after)
+        {
+            if (before.Count == 0 || before.Count != after.Count) return false;
+            int changing = 0;
+            for (int i = 0; i < before.Count; i++)
+            {
+                float change = Math.Abs(before[i] - after[i]);
+                if (float.IsNaN(change) || float.IsInfinity(change)) return false;
+                if (change > 0.1f) changing++;
+            }
+            return changing * 20 <= before.Count;
+        }
+
+        // A sparse map-wide check, separate from each lake's existing shore probes.
+        // Discard sites on water or near a mapped bank. This reports samples, never a flooded area.
+        public static IEnumerable<WaterCheckPoint> DryPoints(WaterPlan plan)
+        {
+            double step = plan.MapSizeMetres / 64;
+            for (int row = 0; row < 64; row++)
+            for (int col = 0; col < 64; col++)
+            {
+                double x = (col - 31.5) * step, z = (row - 31.5) * step;
+                if (Clear(x, z)) yield return new WaterCheckPoint(x, z, 0);
+            }
+
+            bool Clear(double x, double z)
+            {
+                for (int i = -4; i <= 4; i++)
+                for (int j = -4; j <= 4; j++)
+                    if (plan.IsWaterAt(x + i * 8, z + j * 8)) return false;
+                return true;
+            }
+        }
+
+        public static string DryReport(IReadOnlyList<WaterCheckPoint> points, IReadOnlyList<float> depths)
+        {
+            if (points.Count != depths.Count) throw new ArgumentException("One depth per dry point required.");
+            int wet = 0, deepest = -1;
+            for (int i = 0; i < depths.Count; i++)
+            {
+                if (float.IsNaN(depths[i]) || float.IsInfinity(depths[i])) return "Dry land check unavailable (invalid depths).";
+                if (depths[i] < WetDepthMetres) continue;
+                wet++;
+                if (deepest < 0 || depths[i] > depths[deepest]) deepest = i;
+            }
+            string text = FormattableString.Invariant($"Water at {wet} of {points.Count} samples on planned dry land (at least {WetDepthMetres} m deep)");
+            if (deepest < 0) return text;
+            WaterCheckPoint p = points[deepest];
+            return text + FormattableString.Invariant($". Deepest sample {depths[deepest]:0.00} m at map X {p.X:0}, Z {p.Z:0}");
+        }
+
         /// <summary>Every check point of the plan's lakes, rivers and canals, body by body: its check points, then its outside points.</summary>
         public static IReadOnlyList<WaterCheckPoint> Points(WaterPlan plan)
         {

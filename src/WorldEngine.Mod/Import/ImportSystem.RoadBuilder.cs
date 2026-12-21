@@ -101,7 +101,9 @@ namespace WorldEngine.Mod.Import
                         timedOut = false;
                     }
                     _roadBuilderMeasurements = new List<RoadBuilderMeasurement>();
-                    foreach (RoadBuilderRecipe recipe in RoadBuilderRecipe.All.Concat(RoadBuilderRecipe.TramVariants))
+                    var recipes = RoadBuilderRecipe.All.Concat(RoadBuilderRecipe.TramVariants);
+                    if (ImportExperiments.MedianWays.Count != 0) recipes = recipes.Concat(new[] { RoadBuilderRecipe.WideMedian });
+                    foreach (RoadBuilderRecipe recipe in recipes)
                     {
                         var measurement = new RoadBuilderMeasurement(recipe.Name, recipe);
                         _roadBuilderMeasurements.Add(measurement);

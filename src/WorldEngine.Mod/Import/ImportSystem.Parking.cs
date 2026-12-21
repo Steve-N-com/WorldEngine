@@ -16,7 +16,6 @@ namespace WorldEngine.Mod.Import
         private const int ParkingAreaFrames = 10;
         private const int ParkingSettleFrames = 120;
         private const int ParkingSettleFramesAll = 400;
-        private const int ParkingStallsPerFrame = 32;
 
         private enum ParkingPhase { Pave, Mark, Check }
 
@@ -32,6 +31,7 @@ namespace WorldEngine.Mod.Import
             public readonly ParkingAreas Areas;
             public readonly bool All;
             public readonly (ParkingArea Area, ParkingLotWriter Writer)[] Lots;
+            public readonly Dictionary<long, (int Linked, string Detail)> Results = new Dictionary<long, (int, string)>();
             public readonly Stopwatch Clock = Stopwatch.StartNew();
             public IReadOnlyList<(Entity Edge, Bezier4x3 Curve, float Width, bool Road)>? Roads;
             public ParkingPhase Phase;
@@ -96,6 +96,7 @@ namespace WorldEngine.Mod.Import
                             {
                                 string note = paving.Writer.Build(paving.Area, Math.Min(run.StallsLeft, ParkingAreas.TrialStallsPerLotLimit));
                                 if (!run.All || !paving.Writer.Laid) ImportLog.Write(note);
+                                if (!paving.Writer.Laid) run.Results[paving.Area.WayId] = (0, note);
                                 run.StallsLeft -= paving.Writer.StallCount;
                                 run.Index++;
                                 run.Prepared = false;
@@ -109,7 +110,10 @@ namespace WorldEngine.Mod.Import
                             run.Phase = ParkingPhase.Check;
                             run.Index = 0;
                             run.Settle = run.All ? ParkingSettleFramesAll : ParkingSettleFrames;
-                            ImportLog.Write("Parking markings finished after " + run.Clock.ElapsedMilliseconds + " ms");
+                            // How much of the markings time is World Engine's own stall code; the rest of each frame is the game's (#125).
+                            ImportLog.Write("Parking markings finished after " + run.Clock.ElapsedMilliseconds + " ms; World Engine's stall code took "
+                                + run.Lots.Sum(l => l.Writer.PlaceMilliseconds).ToString("0", CultureInfo.InvariantCulture) + " ms over "
+                                + run.Lots.Sum(l => l.Writer.PlaceCalls) + " frames, longest " + run.Lots.Max(l => l.Writer.LongestPlaceMilliseconds).ToString("0", CultureInfo.InvariantCulture) + " ms");
                         }
                         else
                         {
@@ -117,7 +121,7 @@ namespace WorldEngine.Mod.Import
                             if (!writer.Laid) run.Index++;
                             else _runner.Queue(() =>
                             {
-                                if (!writer.PlaceStalls(ParkingStallsPerFrame, out string note)) return;
+                                if (!writer.PlaceStalls(ImportExperiments.ParkingStallsPerFrame, out string note)) return;
                                 if (!run.All || !writer.Paved) ImportLog.Write(note);
                                 run.Index++;
                             });
@@ -126,19 +130,25 @@ namespace WorldEngine.Mod.Import
 
                     default:
                         if (run.Index == total) return FinishParking(run);
-                        ParkingLotWriter checkedLot = run.Lots[run.Index++].Writer;
+                        var (area, checkedLot) = run.Lots[run.Index++];
                         if (checkedLot.Paved)
                         {
                             string readback = checkedLot.Check();
                             if (!run.All) ImportLog.Write(readback);
+                            string detail = checkedLot.Linked > 0
+                                ? FormattableString.Invariant($"{checkedLot.Linked} linked stalls at x {checkedLot.Centre.x:0}, z {checkedLot.Centre.z:0}")
+                                : checkedLot.Alive == 0 ? "no stall markings survived" : "no driving connection";
+                            detail += FormattableString.Invariant($"; {checkedLot.Alive} stall markings, {checkedLot.Linked} driving links, {checkedLot.Walking} walking links");
+                            run.Results[area.WayId] = (checkedLot.Linked, detail);
                         }
+                        else if (checkedLot.Laid) run.Results[area.WayId] = (0, "no usable pavement");
                         return false;
                 }
             }
             catch (Exception ex)
             {
                 Mod.Log.Error("WorldEngine parking lot trial failed: " + ex);
-                return CompleteParking("Parking lot trial failed: " + ex.Message);
+                return CompleteParking("Parking lot trial failed: " + ex.Message, "trial failed before readback: " + ex.Message);
             }
         }
 
@@ -192,10 +202,15 @@ namespace WorldEngine.Mod.Import
                 + run.LongestFrame.ToString("0.0", CultureInfo.InvariantCulture) + " ms" + where);
         }
 
-        private bool CompleteParking(string note)
+        private bool CompleteParking(string note, string unfinished = "stall limit reached before paving")
         {
             ImportLog.Write(note);
             _report = _report!.WithNote(Layer.Roads, note);
+            if (ParkingAreas.BuildAll && ParkingAreas.Latest is ParkingAreas areas)
+            {
+                var results = _parkingRun?.Results ?? new Dictionary<long, (int, string)>();
+                _report = _report.WithNotes(Layer.Roads, areas.TrialNotes(results, unfinished));
+            }
             _parkingFinished = true;
             _parkingRun = null;
             ParkingAreas.Latest = null;

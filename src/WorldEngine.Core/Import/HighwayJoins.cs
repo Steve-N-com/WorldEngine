@@ -172,12 +172,39 @@ namespace WorldEngine.Core.Import
                 return a.Pieces.Concat(b.Pieces).Any(p => IsHighway(p) && IsRamp(p)) && FitShortConnector(piece, a, b, preserveVia);
             }
 
-            private bool FitShortConnector(Piece piece, Node a, Node b, bool preserveVia = false, bool keepLaneCapacity = false)
+            // A side street ending across the median can have another short block
+            // before its first alley. Fit all three junctions together or move none.
+            private Node? AdjacentAlley(Piece link, Node junction, RoadPoint end, out RoadPoint shifted)
+            {
+                shifted = default;
+                Piece? block = junction.Pieces.FirstOrDefault(p => p != link && p.Road.SourceId == link.Road.SourceId
+                    && !p.Type.OneWay && p.Length < Minimum(p, p.Type));
+                if (block == null) return null;
+                Node next = _nodes[block.StartId == junction.Id ? block.EndId : block.StartId];
+                if (next.Degree != 3 || next.OnBoundary || _restrictedJunctions?.Contains(next.Id) == true
+                    || !next.Pieces.Any(IsMinor) || !next.Pieces.Any(p => p != block && p.Road.SourceId == link.Road.SourceId)
+                    || next.Pieces.Any(p => p.Interchange || Graded(p) || Facts(p) is { Class: <= RoadClass.Trunk } or { Link: true }
+                        || _viaWays?.Contains(p.Road.SourceId) == true)) return null;
+
+                double distance = Distance(end, next.Position);
+                double target = Minimum(block, block.Type) + 0.2;
+                if (distance < 1 || distance >= target) return null;
+                shifted = new RoadPoint(end.X + (next.Position.X - end.X) * target / distance,
+                    end.Z + (next.Position.Z - end.Z) * target / distance);
+                return Distance(shifted, next.Position) <= 2.25 && WithinStreetMove(next, shifted)
+                    && FitsMovedArms(block, next, shifted, includeSourceEnd: true) ? next : null;
+            }
+
+            private bool FitShortConnector(Piece piece, Node a, Node b, bool preserveVia = false, bool keepLaneCapacity = false, bool balance = false)
             {
                 bool directional = CrowdedSurfaceConnector(piece, a, b);
+                // Keep a restriction's via way only when both original junctions
+                // survive a balanced fit. Never transfer it to another road.
+                bool viaMedian = keepLaneCapacity && _viaWays?.Contains(piece.Road.SourceId) == true;
                 if (a.OnBoundary || b.OnBoundary
                     || (preserveVia || keepLaneCapacity) && (_restrictedJunctions?.Contains(a.Id) == true || _restrictedJunctions?.Contains(b.Id) == true)
-                    || keepLaneCapacity && _viaWays?.Contains(piece.Road.SourceId) == true) return false;
+                    || viaMedian && (!balance || piece.Type.OneWay || a.Degree != 4 || b.Degree != 4 || IsMinor(piece)
+                        || piece.StartId != piece.Road.StartEndpoint || piece.EndId != piece.Road.EndEndpoint)) return false;
                 var arms = a.Pieces.Concat(b.Pieces).Distinct().ToArray();
                 if (arms.Any(p => Facts(p)?.Grade == true || IsHighway(p) && !IsRamp(p)
                     || p != piece && _viaWays?.Contains(p.Road.SourceId) == true)) return false;
@@ -186,17 +213,41 @@ namespace WorldEngine.Core.Import
                 if (chord <= 0.01) return false;
                 double need = Minimum(piece, piece.Type) + 0.2 - chord;
                 if (need <= 0 || need > 2 * StreetScores.MaximumEndMove) return false;
+                if (balance && (need > 4 || viaMedian))
+                {
+                    // Limit via ways to 2 m per end. Larger shifts on restricted crossings can
+                    // narrow an approach later during curve repair. Leave two minimum lengths
+                    // on each approach, or one and a half to retain a via way or avoid overlap.
+                    if (need > (viaMedian ? 4 : 4.5) || a.Degree > 4 || b.Degree > 4) return false;
+                    double clearance = viaMedian || arms.Count(p => p != piece && p.Type.OneWay && p.Type.WidthMeters > chord) >= 4 ? 1.5 : 2;
+                    foreach (Piece arm in arms)
+                    {
+                        if (arm == piece) continue;
+                        Node far = _nodes[arm.StartId == a.Id || arm.StartId == b.Id ? arm.EndId : arm.StartId];
+                        if (viaMedian && IsMinor(arm) || arm.Length < clearance * Minimum(arm, arm.Type) || far.Degree > 4
+                            || far.Pieces.Any(p => p.Interchange || Facts(p) is { Class: <= RoadClass.Trunk } or { Link: true })) return false;
+                    }
+                }
                 var axis = new RoadPoint((b.Position.X - a.Position.X) / chord, (b.Position.Z - a.Position.Z) / chord);
                 var normal = new RoadPoint(-axis.Z, axis.X);
+                Node? nearby = null;
+                RoadPoint shifted = default;
+                if (balance && a.Degree + b.Degree == 7 && !piece.Type.OneWay && !IsMinor(piece))
+                {
+                    Node junction = a.Degree == 4 ? a : b;
+                    RoadPoint end = Along(junction.Position, axis, (junction == a ? -1 : 1) * need / 2);
+                    nearby = AdjacentAlley(piece, junction, end, out shifted);
+                    if (nearby != null) arms = arms.Concat(nearby.Pieces).Distinct().ToArray();
+                }
                 // A divided crossing needs enough room for both directional carriageways.
                 var nets = directional || keepLaneCapacity ? GameShape.Nets(_catalogue, FoldRepair.DefaultNodeOffsetMetres) : null;
                 Dictionary<Piece, (RoadCurveFit.Cubic Curve, RoadType Type)>? best = null;
                 RoadPoint bestA = default, bestB = default;
                 int bestFolds = int.MaxValue;
-                foreach (double extra in directional ? new[] { 0d, 2d, 4d, 6d, 8d, 10d } : new[] { 0d })
-                foreach (double share in preserveVia ? new[] { 0.5, 0.6, 0.7, 0.8, 0.4, 0.25, 0.9, 0.1 }
+                foreach (double extra in directional && !balance ? new[] { 0d, 2d, 4d, 6d, 8d, 10d } : new[] { 0d })
+                foreach (double share in balance ? new[] { 0.5 } : preserveVia ? new[] { 0.5, 0.6, 0.7, 0.8, 0.4, 0.25, 0.9, 0.1 }
                     : directional ? new[] { 1d, 0d, 0.5, 0.25, 0.75 } : new[] { 1d, 0d })
-                foreach (double side in preserveVia ? new[] { 0d, -3d, 3d, -6d, 6d, -8d, 8d }
+                foreach (double side in balance ? new[] { 0d } : preserveVia ? new[] { 0d, -3d, 3d, -6d, 6d, -8d, 8d }
                     : new[] { 0d, -1d, 1d, -2d, 2d, -3d, 3d, -4d, 4d, -6d, 6d, -8d, 8d })
                 {
                     RoadPoint pa = Along(Along(a.Position, axis, -(need + extra) * share), normal, share == 1 ? side : 0);
@@ -242,7 +293,7 @@ namespace WorldEngine.Core.Import
                         var courses = fitted.Select(entry => new RoadSubmission(entry.Key.Road.Feature, entry.Key.Road.SourceId,
                             entry.Key.Road.PieceId, entry.Value.Type.PrefabId, entry.Key.StartId, entry.Key.EndId,
                             entry.Value.Curve.A, entry.Value.Curve.B, entry.Value.Curve.C, entry.Value.Curve.D)).ToArray();
-                        int folds = GameShape.Predict(courses, nets).Count(f => f.Node == a.Id || f.Node == b.Id);
+                        int folds = GameShape.Predict(courses, nets).Count(f => f.Node == a.Id || f.Node == b.Id || nearby != null && f.Node == nearby.Id);
                         if (folds >= bestFolds) continue;
                         if (folds > 0)
                         {
@@ -256,7 +307,7 @@ namespace WorldEngine.Core.Import
                     }
                     return Apply(pa, pb, fitted);
 
-                    RoadPoint Point(string id, RoadPoint old) => id == a.Id ? pa : id == b.Id ? pb : old;
+                    RoadPoint Point(string id, RoadPoint old) => id == a.Id ? pa : id == b.Id ? pb : nearby != null && id == nearby.Id ? shifted : old;
                 }
                 return best != null && Apply(bestA, bestB, best);
 
@@ -264,13 +315,20 @@ namespace WorldEngine.Core.Import
                 {
                     a.PreviousPositions.Add(a.Position); b.PreviousPositions.Add(b.Position);
                     a.Position = pa; b.Position = pb;
+                    if (nearby != null)
+                    {
+                        nearby.PreviousPositions.Add(nearby.Position);
+                        nearby.Position = shifted;
+                    }
                     foreach (var entry in fitted)
                     {
                         double move = Math.Max(Distance(entry.Key.A, entry.Value.Curve.A), Distance(entry.Key.D, entry.Value.Curve.D));
                         WriteRamp(entry.Key, entry.Key.StartId, entry.Value.Curve);
                         if (entry.Key != piece && move > MovedToleranceMeters)
                         {
-                            if (keepLaneCapacity) Note(entry.Key, "its end moved " + Metres(move) + " to keep the short connector at its mapped lane count");
+                            if (nearby != null && nearby.Pieces.Contains(entry.Key))
+                                Note(entry.Key, "its end moved " + Metres(move) + " to keep the alley separate from the median crossing");
+                            else if (keepLaneCapacity) Note(entry.Key, "its end moved " + Metres(move) + " to keep the short connector at its mapped lane count");
                             else if (directional) Note(entry.Key, "its end moved " + Metres(move) + " to keep the directional junctions separate");
                         }
                         if (entry.Key.Type != entry.Value.Type)

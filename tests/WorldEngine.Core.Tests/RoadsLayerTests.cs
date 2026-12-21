@@ -21,10 +21,46 @@ namespace WorldEngine.Core.Tests
         {
             int checks = 0;
             checks += await FailedRoadDownloadLeavesAnEmptyLayerWithAReportEntry();
+            checks += await TrafficSideKeepsMappedDirections();
             checks += await BridgesAreRaisedAndTunnelsLowered();
             checks += await DavisMainRoads();
             Console.WriteLine("Roads Layer tests: PASS (" + checks + " checks)");
             return checks;
+        }
+
+        private static async Task<int> TrafficSideKeepsMappedDirections()
+        {
+            RoadCatalogue catalogue = FixtureCatalogue();
+            var types = catalogue.Types.ToDictionary(t => t.PrefabId);
+            async Task<RoadsPlan> Plan(bool left)
+            {
+                var osm = new RoadsCleanupTests.SyntheticOsm()
+                    .Node(1, -200, 0).Node(2, 200, 0)
+                    .Node(3, -200, 150).Node(4, 200, 150)
+                    .Node(5, -200, -150).Node(6, 200, -150)
+                    .Way(10, new[] { ("highway", "secondary"), ("lanes", "2") }, 1, 2)
+                    .Way(20, new[] { ("highway", "secondary"), ("oneway", "yes") }, 3, 4)
+                    .Way(30, new[] { ("highway", "secondary"), ("oneway", "-1") }, 5, 6);
+                var request = new ImportRequest(45, 7, new[] { Layer.Roads }, 2000)
+                {
+                    RoadCatalogue = catalogue, LeftHandTraffic = left
+                };
+                return (await ImportPlanner.PlanAsync(request, osm, null, CancellationToken.None)).Plan.Roads!;
+            }
+
+            RoadsPlan right = await Plan(false), left = await Plan(true);
+            Check(left.LeftHandTraffic && !right.LeftHandTraffic, "the road plan carries the requested traffic side");
+            foreach (RoadsPlan plan in new[] { left, right })
+            {
+                var byWay = plan.Submissions.ToLookup(s => s.SourceId);
+                Check(byWay["osm:way:10"].Any() && byWay["osm:way:10"].All(s =>
+                    types[s.PrefabId].ForwardLanes == 1 && types[s.PrefabId].BackwardLanes == 1), "two lanes, one each way");
+                Check(byWay["osm:way:20"].Any() && byWay["osm:way:20"].All(s =>
+                    types[s.PrefabId].OneWay && s.Start.X < s.End.X), "oneway=yes still goes east");
+                Check(byWay["osm:way:30"].Any() && byWay["osm:way:30"].All(s =>
+                    types[s.PrefabId].OneWay && s.Start.X > s.End.X), "oneway=-1 still goes west");
+            }
+            return 7;
         }
 
         private static async Task<int> FailedRoadDownloadLeavesAnEmptyLayerWithAReportEntry()

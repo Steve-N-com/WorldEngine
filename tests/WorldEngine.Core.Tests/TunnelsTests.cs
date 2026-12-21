@@ -22,6 +22,8 @@ namespace WorldEngine.Core.Tests
         public static async Task<int> Run()
         {
             int checks = 0;
+            checks += await AShortUnderpassKeepsItsLevel();
+            checks += await IstanbulUnderpass();
             checks += await UnbuiltTunnelsAreListedWithTheirMappedEnds();
             checks += await ARefusedTunnelIsListedWithItsMappedEnds();
             checks += await ATaggedMotorwayTunnelKeepsAnUndergroundBodyOnFlatGround();
@@ -40,6 +42,23 @@ namespace WorldEngine.Core.Tests
             checks += await EveryTunnelIsAccountedFor(TestPlaces.Davis, "Davis");
             Console.WriteLine("Tunnels tests: PASS (" + checks + " checks)");
             return checks;
+        }
+
+        private static async Task<int> AShortUnderpassKeepsItsLevel()
+        {
+            var osm = new RoadsCleanupTests.SyntheticOsm()
+                .Node(1, -220, 0).Node(2, -7, 0).Node(3, 7, 0).Node(4, 220, 0)
+                .Node(5, 0, -100).Node(6, 0, 100)
+                .Way(10, "tertiary", 1, 2)
+                .Way(11, new[] { ("highway", "tertiary"), ("tunnel", "yes"), ("layer", "-1") }, 2, 3)
+                .Way(12, "tertiary", 3, 4)
+                .Way(20, "tertiary", 5, 6);
+            (RoadsPlan? plan, LayerReport report) = await osm.PlanAsync();
+            var tunnel = plan!.Submissions.SingleOrDefault(s => s.SourceId == "osm:way:11");
+            Check(tunnel != null && tunnel.Level == -1 && tunnel.Crossings.Any(c => c.ClearanceMetres >= Tunnels.DepthMetres - 0.01),
+                "a short tunnel keeps its mapped depth under the surface street: " + string.Join(", ", report.Entries.Select(e => e.Reason)));
+            Check(report.Entries.Any(e => e.Reason.Contains("moving a portal")), "the portal adjustment is reported");
+            return 2;
         }
 
         private static async Task<int> UnbuiltTunnelsAreListedWithTheirMappedEnds()
@@ -487,6 +506,48 @@ namespace WorldEngine.Core.Tests
         /// roads above, meet the ground at their portals, and none is shorter than its minimum. The
         /// bridges are still planned, and planning stays within its time.
         /// </summary>
+        private static async Task<int> IstanbulUnderpass()
+        {
+            var place = new TestPlace("istanbul", 41.0707456, 29.0509414, 14336,
+                Layer.Terrain, Layer.Water, Layer.Roads, Layer.RoadNames, Layer.TrafficControl, Layer.CulDeSacs,
+                Layer.Rail, Layer.Roundabouts, Layer.Paths, Layer.OutsideConnections, Layer.RoadUpgrades);
+            ISourceData? recorded = TestPlaces.OpenRecording(place);
+            if (recorded == null) return 0;
+            string? path = Environment.GetEnvironmentVariable("WORLDENGINE_CATALOGUE");
+            RoadCatalogue vanilla = string.IsNullOrEmpty(path) ? RoadsLayerTests.FixtureCatalogue() : RoadCatalogue.Load(path);
+            // Match the 44 available custom roads in this recording. The one-way alley
+            // was unavailable, which changes the streets used for path attachments.
+            var recipes = RoadBuilderRecipe.All.Concat(RoadBuilderRecipe.TramVariants)
+                .Where(r => !r.Id.Contains("alley-oneway-1"));
+            var catalogue = vanilla.WithRoadBuilderTypes(recipes.Select(r => new RoadType("RoadBuilderPrefab:" + r.Id,
+                r.TargetWidthMeters, r.ForwardLanes, r.BackwardLanes, r.BackwardLanes == 0,
+                false, true, false, 0, 0, r.BikeLanes, r.ParkingLanes, 0, new HeightRange(-1.75, 5), new HeightRange(-2, 5),
+                false, RoadUpgrades.None, 0.5, 0.2, isRoadBuilder: true, sidewalks: r.Sidewalks, hasMedian: r.HasMedian,
+                supportsElevated: true, supportsTunnel: true, builtInTramForward: r.TramForward, builtInTramBackward: r.TramBackward,
+                tramVariantOf: r.TramOf == null ? null : "RoadBuilderPrefab:" + r.TramOf)));
+            var request = new ImportRequest(place.Latitude, place.Longitude, place.RecordedLayers, place.MapSizeMetres,
+                1d, smoothing: Smoothing.Light)
+            {
+                RoadCatalogue = catalogue,
+                DetailLevel = DetailLevel.Everything, PreviewBathymetry = true, RoadRetryPause = TimeSpan.Zero
+            };
+            var result = await ImportPlanner.PlanAsync(request, recorded, new Progress<string>(), CancellationToken.None);
+            var pieces = result.Plan.Roads!.Submissions;
+            Check(pieces.Any(s => s.SourceId == "osm:way:821110110" && s.Level == -1 && s.Crossings.Any(c =>
+                c.BeneathFeature.Contains("osm:way:682017862 ") && c.ClearanceMetres >= Tunnels.DepthMetres - 0.01)),
+                "Gazi passes under Nuh Kuyusu at tunnel depth despite the short approach");
+            Check(pieces.Any(s => s.SourceId == "osm:way:25519818" && s.Level == 0),
+                "the surface street at the end of the approach stays on the ground");
+            Check(result.Report.Layers.SelectMany(layer => layer.Entries).Any(e =>
+                e.Feature.StartsWith("path osm:way:1413959259 ", StringComparison.Ordinal) && e.Outcome != Outcome.Skipped),
+                "the repaired secondary street does not claim the independent cycleway as its sidewalk");
+            Check(result.Report.Layers.SelectMany(layer => layer.Entries).Any(e =>
+                e.Feature.StartsWith("road osm:way:885834293 ", StringComparison.Ordinal)
+                && (e.Outcome == Outcome.Built || e.Outcome == Outcome.Approximated)),
+                "Dutluk keeps its merged approach without forcing a grade above the game limit");
+            return PlaceSuites.Ran(TestPlaces.SuiteName(place), 4);
+        }
+
         private static async Task<int> EveryTunnelIsAccountedFor(TestPlace place, string name)
         {
             ISourceData? recorded = TestPlaces.OpenRecording(place);

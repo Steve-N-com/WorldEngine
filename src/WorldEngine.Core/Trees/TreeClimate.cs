@@ -117,21 +117,96 @@ namespace WorldEngine.Core.Trees
 
         private readonly double _latitude, _longitude;
 
-        /// <summary>Cacti grow wild only in the Americas; with no place known, the region says.</summary>
-        private bool Americas => double.IsNaN(_longitude) ? Region == TreeRegion.NorthAmerica : _longitude >= -170d && _longitude <= -30d;
+        // A dry zone alone cannot pick the game's desert textures or plants. In the
+        // sweep, central Cairo was 86% built up. Pavement hides open ground, and
+        // neither pavement nor a shrub canopy establishes how green a place is.
+        internal TreeClimate WithGround(LandShares? land, double? ratio, double lat, double lon, out string rule, string? mappedSource = null)
+        {
+            bool dryZone = Code >= 4 && Code <= 7;
+            if (!dryZone)
+            {
+                rule = Group == ClimateGroup.ColdSteppe ? "dry highland woodland, no desert climate"
+                    : ColdWinterInterior ? "inland Mediterranean climate with a cold winter, temperate terrain"
+                    : DrySummerContinental ? "continental dry summer, dry grass"
+                    : "outside desert and steppe climates";
+                return this;
+            }
+
+            if (land is LandShares s && ratio is double rain && rain >= 0 && rain < 1)
+            {
+                // The wetter the climate, the stronger the evidence required. The
+                // 40% floor separates exposed desert cities from grass and cropland.
+                double exposed = s.Bare / Math.Max(0.0001, s.Bare + s.Trees + s.Grass + s.Crops);
+                // The same rain penalty applies to both classes. Steppe also needs
+                // bare soil to outnumber greener cover, even in a very dry year.
+                bool steppe = Code == 6 || Code == 7;
+                double required = Math.Max(steppe ? 0.50 : 0.40, 0.40 + Math.Max(0, rain - 0.5));
+                double open = Math.Max(0.0001, 1 - s.Built);
+                // In dense desert cities count bare ground against the land still
+                // visible. Keep a minimum sample so a tiny vacant lot cannot decide.
+                bool veryDry = !steppe && rain < 0.5;
+                double floor = veryDry ? Math.Max(0.02, Math.Min(0.08, 0.40 * open)) : 0.08;
+                // WorldCover labels open desert scrub as shrubs or grass. Require
+                // substantial scrub, extreme dryness and little woodland or farming.
+                bool scrub = veryDry && s.Shrub >= 0.40 && s.Shrub + s.Grass + s.Bare >= 0.80
+                    && s.Trees + s.Crops <= 0.05;
+                bool desert = scrub || (s.Bare >= floor && exposed >= required);
+                rule = scrub
+                    ? "desert climate below half the dry limit, at least 40% shrubs and 80% open scrub, grass or bare land, at most 5% trees and crops"
+                    : FormattableString.Invariant($"bare land {s.Bare:P1} ({s.Bare/open:P1} outside built-up land, need {floor:P1} of all land), bare share against grass, trees and crops {exposed:P1} (need {required:P1}): {(desert ? "desert" : "too little exposed soil for desert")}");
+                if (desert)
+                    return new TreeClimate(Code, Region, mappedSource ?? Source, lat, lon, desert: true);
+            }
+            else if (land.HasValue && ratio >= 1)
+                rule = "rain reaches the dry limit, no desert";
+            else
+            {
+                rule = "insufficient rain or land evidence, temperate ground";
+                if (Code == 5 || Code == 7) return new TreeClimate(Code, Region, Source, lat, lon);
+            }
+
+            if (Group != ClimateGroup.Arid) return this;
+            // Warm dry country without desert evidence gets open broadleaf
+            // woodland. Keep the mapped code for the report and the climate Layer.
+            return new TreeClimate(Code, Region, Source, lat, lon, ClimateGroup.Arid,
+                MediterraneanAridShare, mildDryCoast: NearMediterraneanCoast(lat, lon), warmDry: true);
+        }
+
+        public bool Desert { get; }
+        internal bool AllowsPalms(double latitude) => MildDryCoast || (Desert && Code == 4)
+            || Math.Abs(latitude) <= Import.TreesPlan.WarmLatitudeDegrees;
+        // Dsa has hot, dry summers even where winter precipitation lifts annual rainfall.
+        private bool DrySummerContinental => Code == 17 && Group == ClimateGroup.TemperateContinental;
+        internal bool ColdWinterInterior => Code >= 8 && Code <= 10 && _blend.Any(b => b.Group == ClimateGroup.ColdSteppe)
+            && !NearMediterraneanCoast(_latitude, _longitude);
+        internal bool DryGround => Group == ClimateGroup.Arid || Group == ClimateGroup.ColdSteppe || Group == ClimateGroup.Mediterranean || DrySummerContinental;
+
+        // Conservative core ranges, not a species distribution atlas. The game's
+        // generic desert genera stand in only in southwestern North America.
+        private bool AllowsDesertPlant(TreeSpeciesInfo species)
+        {
+            if (!Desert) return false;
+            if (species.Name.IndexOf("Saguaro", StringComparison.OrdinalIgnoreCase) >= 0)
+                return (_latitude >= 32 && _latitude <= 33.9 && _longitude >= -113.8 && _longitude <= -110.8)
+                    || (_latitude >= 28.5 && _latitude < 32 && _longitude >= -111.6 && _longitude <= -110.6);
+            if (species.Name.IndexOf("Joshua", StringComparison.OrdinalIgnoreCase) >= 0)
+                return _latitude >= 34 && _latitude <= 36.5 && _longitude >= -117.8 && _longitude <= -115;
+            return _latitude >= 26 && _latitude <= 37 && _longitude >= -117.8 && _longitude <= -104;
+        }
 
         /// <summary>Australia, where eucalyptus is the tree.</summary>
         private bool Australia => _latitude >= -45d && _latitude <= -9d && _longitude >= 110d && _longitude <= 156d;
 
         private TreeClimate(int code, TreeRegion region, string source, double latitudeDegrees = double.NaN, double longitudeDegrees = double.NaN,
-            ClimateGroup dryGroup = ClimateGroup.ColdSteppe, double dryShare = 0d, bool mildDryCoast = false)
+            ClimateGroup dryGroup = ClimateGroup.ColdSteppe, double dryShare = 0d, bool mildDryCoast = false, bool desert = false, bool warmDry = false)
         {
             Code = Math.Max(0, code);
             Region = region;
             Source = source;
             _latitude = latitudeDegrees; _longitude = longitudeDegrees;
+            Desert = desert;
             MildDryCoast = mildDryCoast;
-            _blend = mildDryCoast ? new[] { (ClimateGroup.Mediterranean, 1d) } : BlendOf(code);
+            _blend = mildDryCoast || warmDry ? new[] { (ClimateGroup.Mediterranean, 1d) } : BlendOf(code);
             if (Tuned && _blend.Length == 1 && _blend[0].Group == ClimateGroup.Polar && Math.Abs(latitudeDegrees) < AlpineTundraLatitude)
                 _blend = new[] { (ClimateGroup.BorealAlpine, 1d) };
             if (dryShare > 0d)
@@ -143,6 +218,10 @@ namespace WorldEngine.Core.Trees
             }
             Group = _blend[0].Group;
             ConiferOdds = Tuned ? _blend.Sum(b => b.Share * (b.Group == ClimateGroup.Tropical ? TunedTropicalConiferOdds : ConiferOddsByGroup[(int)b.Group])) : Mix(ConiferOddsByGroup);
+            // The dry interior needs pine stands, not just heavier pine within the conifer pool.
+            if (Group == ClimateGroup.ColdSteppe && Region == TreeRegion.NorthAmerica)
+                ConiferOdds *= 1 + 2 * _blend[0].Share;
+            if (desert && Region != TreeRegion.NorthAmerica) ConiferOdds *= 0.3;
             BushShare = Mix(BushShareByGroup);
             TreeCoverKeep = Mix(TreeCoverKeepByGroup);
         }
@@ -153,7 +232,7 @@ namespace WorldEngine.Core.Trees
         /// <summary>The main climate group.</summary>
         public ClimateGroup Group { get; }
 
-        /// <summary>Steppe near the coast and Mediterranean climate, with mild winters and rainfall near the dry limit.</summary>
+        /// <summary>Mild dry coastal blend near a Mediterranean climate.</summary>
         public bool MildDryCoast { get; }
 
         internal bool HasAridBlend => _blend.Any(part => part.Group == ClimateGroup.Arid);
@@ -172,23 +251,40 @@ namespace WorldEngine.Core.Trees
         /// <summary>Share of tree-cover spots that keep their tree.</summary>
         public double TreeCoverKeep { get; }
 
-        /// <summary>The weight of a species in this climate, before normalising within its class. Always above 0.</summary>
+        /// <summary>The weight of a species in this climate, before normalising within its class. Zero excludes a plant from every pool.</summary>
         public double Weight(TreeSpeciesInfo species)
         {
             if (species == null) throw new ArgumentNullException(nameof(species));
+            if ((species.Genus == TreeGenus.Cactus || species.Genus == TreeGenus.Succulent) && !AllowsDesertPlant(species)) return 0d;
             double w = 0;
             if (Genera.TryGetValue(species.Genus, out double[]? row))
                 foreach ((ClimateGroup group, double share) in _blend) w += share * row[(int)group];
             else w = 1d;
             if (species.Region != TreeRegion.Other && Region != TreeRegion.Other)
                 w *= species.Region == Region ? OwnRegionFactor : OtherRegionFactor;
-            // Where a plant family grows wild (the sweep of 2026-12-05: Cairo and Dubai got 20% cactus, Sydney oak, maple and spruce).
-            if (!Americas)
+            // Use the Sylvester palm as a date palm stand-in in dry towns.
+            if (species.Genus == TreeGenus.Palm)
             {
-                if (species.Genus == TreeGenus.Cactus) w *= 0.03;
-                else if (species.Genus == TreeGenus.Succulent) w *= 0.4;
-                else if (species.Genus == TreeGenus.Palm && Group == ClimateGroup.Arid) w *= 2.5;
+                if (DryGround && species.Name.IndexOf("Coconut", StringComparison.OrdinalIgnoreCase) >= 0) return 0;
+                if (MildDryCoast) w *= 0.5;
+                if (Desert && Australia) w *= 0.08;
+                else if (Desert && Region != TreeRegion.NorthAmerica)
+                    w = species.Name.IndexOf("Sylvester", StringComparison.OrdinalIgnoreCase) >= 0 ? 2 : 0.6;
+                else if (Desert) w *= 0.25;
             }
+            if (Desert && Region != TreeRegion.NorthAmerica && !Australia)
+            {
+                if (species.Genus == TreeGenus.Oak || species.Genus == TreeGenus.Poplar) w *= 0.15;
+                if (species.Genus == TreeGenus.Fig || species.Genus == TreeGenus.Eucalyptus) w = 1.2;
+            }
+            // A warm East Asian forest gets the catalogue's bamboo, fig and broadleaf
+            // trees in preference to northern birch and imported temperate species.
+            if ((Code == 11 || Code == 14) && _longitude >= 100 && _longitude <= 145 && _latitude >= 20 && _latitude <= 36)
+            {
+                if (species.Region != TreeRegion.Other || species.Genus == TreeGenus.Birch) w *= 0.25;
+                if (species.Genus == TreeGenus.Fig || species.Genus == TreeGenus.Bamboo) w = 1;
+            }
+            if (DrySummerContinental && species.Genus == TreeGenus.Spruce) w *= 0.35;
             if (Australia)
             {
                 if (species.Genus == TreeGenus.Eucalyptus) w = Math.Max(w, 1d) * 6d;
@@ -255,7 +351,7 @@ namespace WorldEngine.Core.Trees
         /// the warm half of the year, 0 when 70% falls in the cold half and 140 otherwise. A temperate continental or
         /// boreal zone whose rain is at most <see cref="DryRatio"/> times that limit becomes the cold dry interior,
         /// fading out at <see cref="MoistRatio"/>. A Mediterranean zone clearly under the limit takes a dry share too; a steppe with
-        /// mild winters becomes Mediterranean with the dry interior. Mild coastal steppe close to the dry limit gets
+        /// mild winters becomes Mediterranean with the dry interior. Mild coastal steppe gets
         /// the same Mediterranean and arid blend as Los Angeles. Oceanic, tropical and hot desert zones are left alone.
         /// </summary>
         public TreeClimate WithRain(IReadOnlyList<double> monthlyTemperatureCelsius, IReadOnlyList<double> monthlyPrecipitationMillimetres, double latitudeDegrees, double longitudeDegrees = double.NaN)
@@ -267,10 +363,11 @@ namespace WorldEngine.Core.Trees
             bool mildWinter = coldest >= MildWinterCelsius;
             string measured = rain.ToString("0", CultureInfo.InvariantCulture) + " mm of rain a year is " + ratio.ToString("0.00", CultureInfo.InvariantCulture) + " times the limit of a dry climate";
             ClimateGroup main = _blend[0].Group;
-            if ((Code == 6 || Code == 7) && mildWinter && ratio >= CoastalSteppeDryMargin && ratio <= MediterraneanDryRatio
+            if ((Code == 6 || Code == 7) && mildWinter
                 && NearMediterraneanCoast(latitudeDegrees, longitudeDegrees))
                 return new TreeClimate(Code, Region, Source + "; " + measured + ", so mild coastal steppe near a Mediterranean zone",
-                    latitudeDegrees, longitudeDegrees, ClimateGroup.Arid, MediterraneanAridShare, mildDryCoast: true);
+                    latitudeDegrees, longitudeDegrees, ClimateGroup.Arid,
+                    MediterraneanAridShare * Math.Max(0, Math.Min(1, (MediterraneanMoistRatio - ratio) / (MediterraneanMoistRatio - MediterraneanDryRatio))), mildDryCoast: true);
             if (Code == 5 || Code == 7)
             {
                 // A steppe with mild winters is dry Mediterranean country (Madrid, Zaragoza, Santiago de Chile), not the cold interior.
@@ -291,15 +388,14 @@ namespace WorldEngine.Core.Trees
                 double share = Math.Max(0d, Math.Min(1d, (MediterraneanMoistRatio - ratio) / (MediterraneanMoistRatio - MediterraneanDryRatio)));
                 if (share <= 0.001) return here;
                 ClimateGroup dry = mildWinter ? ClimateGroup.Arid : ClimateGroup.ColdSteppe;
-                if (mildWinter) share *= MediterraneanAridShare;
-                return new TreeClimate(Code, Region, Source + "; " + measured + ", so " + (share * 100).ToString("0", CultureInfo.InvariantCulture) + "% " + GroupNames[(int)dry], latitudeDegrees, longitudeDegrees, dry, share);
+                if (mildWinter) share *= MediterraneanAridShare * _blend[0].Share;
+                return new TreeClimate(Code, Region, Source + "; " + measured + ", so " + (share * 100).ToString("0", CultureInfo.InvariantCulture) + "% " + GroupNames[(int)dry], latitudeDegrees, longitudeDegrees, dry, share,
+                    mildDryCoast: mildWinter && Region == TreeRegion.NorthAmerica && NearMediterraneanCoast(latitudeDegrees, longitudeDegrees));
             }
             return here;
         }
 
-        // A fifth below the dry limit counts as clearly dry. The radius reaches inland across
-        // coastal Southern California while keeping inland deserts and steppe on their own rules.
-        private const double CoastalSteppeDryMargin = 0.8;
+        // Require both nearby open sea and a Mediterranean climate cell.
         private const double CoastalNeighbourhoodKm = 80d;
 
         private static bool NearMediterraneanCoast(double latitude, double longitude)

@@ -273,15 +273,20 @@ namespace WorldEngine.Core.Import
             return Math.Acos(Math.Max(-1, Math.Min(1, Dot(u, v)))) * 180 / Math.PI;
         }
 
-        private static double DistanceToPolyline(RoadPoint p, RoadPoint[] line)
+        internal static double DistanceToPolyline(RoadPoint p, RoadPoint[] line) => DistanceToPolyline(p, line, out _);
+
+        internal static double DistanceToPolyline(RoadPoint p, RoadPoint[] line, out RoadPoint closest)
         {
+            closest = line.Length == 0 ? default : line[0];
             double best = double.MaxValue;
             for (int i = 1; i < line.Length; i++)
             {
                 RoadPoint a = line[i - 1], b = line[i];
                 double dx = b.X - a.X, dz = b.Z - a.Z, l2 = dx * dx + dz * dz;
                 double t = l2 <= 0 ? 0 : Math.Max(0, Math.Min(1, ((p.X - a.X) * dx + (p.Z - a.Z) * dz) / l2));
-                best = Math.Min(best, Distance(p, new RoadPoint(a.X + dx * t, a.Z + dz * t)));
+                var at = new RoadPoint(a.X + dx * t, a.Z + dz * t);
+                double distance = Distance(p, at);
+                if (distance < best) { best = distance; closest = at; }
             }
             return line.Length == 1 ? Distance(p, line[0]) : best;
         }

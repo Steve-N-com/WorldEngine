@@ -28,9 +28,12 @@ namespace WorldEngine.Core.Tests
             await TramTrackEndJoinsTheStreetTramEnd();
             await LightRailAndTramShareTheirNode();
             await DoubleTrackTwinLeavingJoinsItsContinuation();
+            await PairingPreservesTheThroughTrack(false);
+            await PairingPreservesTheThroughTrack(true);
             await TrackPieceEndsKeepOutOfRoads();
             await StandaloneTramTrackRunsItsMappedDirection();
             await ParallelTramTracksPairByDirection();
+            await PairedLightRailBesideARamp();
             await StreetTramTracksFollowTheMappedDirections();
             await DavisMainLineIsOneContinuousTrack();
             await TramsRunOnTheirStreets(TestPlaces.Amsterdam, 200);
@@ -133,6 +136,23 @@ namespace WorldEngine.Core.Tests
 
         // Ticket 181: a single track merged into its twin's double track, where it leaves the twin and goes on, is built on its own from
         // where the two stop running side by side, joined to the double track, so the track it goes on to keeps its mapped end.
+        private static async Task PairingPreservesTheThroughTrack(bool reverse)
+        {
+            // A parallel track covers only the short section between two switches.
+            var rail = new[] { ("railway", "rail") };
+            var osm = new RoadsCleanupTests.SyntheticOsm().Node(1, -200, 0).Node(2, 0, 0).Node(3, 11.3, 0).Node(4, 200, 0)
+                .Node(5, -100, 4).Node(6, -10, 4).Node(7, 150, 60).Node(8, -25, -4).Node(9, 40, -4)
+                .Way(10, rail, reverse ? new long[] { 4, 3, 2, 1 } : new long[] { 1, 2, 3, 4 }).Way(20, rail, 5, 6, 2).Way(30, rail, 3, 7).Way(40, rail, 8, 9);
+            var result = await osm.PlanAllAsync(FixtureCatalogue(), Layer.Rail);
+            var tracks = result.Plan.Rail!.Tracks.Submissions;
+            var through = tracks.Where(s => s.SourceId == "osm:way:10").ToArray();
+            Check(through.Any(s => s.EndEndpoint.StartsWith("rail:osm:node:3:", StringComparison.Ordinal))
+                && through.Any(s => s.StartEndpoint.StartsWith("rail:osm:node:3:", StringComparison.Ordinal)),
+                "the same mapped line reaches the surviving switch from both sides: " + string.Join(", ", through.Select(s => s.StartEndpoint + " to " + s.EndEndpoint)));
+            Check(!tracks.Where(s => s.SourceId == "osm:way:40").SelectMany(s => new[] { s.StartEndpoint, s.EndEndpoint })
+                .Intersect(through.SelectMany(s => new[] { s.StartEndpoint, s.EndEndpoint })).Any(), "the nearby parallel line stays separate");
+        }
+
         private static async Task DoubleTrackTwinLeavingJoinsItsContinuation()
         {
             var osm = new RoadsCleanupTests.SyntheticOsm().Node(51, -400, 0).Node(52, 370, 0)
@@ -271,6 +291,27 @@ namespace WorldEngine.Core.Tests
         }
 
         // Ticket 179: two single tracks side by side are one double track only when they do not run the same way.
+        private static async Task PairedLightRailBesideARamp()
+        {
+            async Task<RoadSubmission[]> Plan(double other)
+            {
+                var osm = new RoadsCleanupTests.SyntheticOsm()
+                    .Node(1, -30, 0).Node(2, 30, 0).Node(3, -160, 9).Node(4, 160, 9)
+                    .Node(5, -145, other).Node(6, 145, other)
+                    .Way(10, new[] { ("highway", "motorway_link"), ("lanes", "2"), ("oneway", "yes") }, 1, 2)
+                    .Way(21, new[] { ("railway", "light_rail") }, 3, 4)
+                    .Way(22, new[] { ("railway", "light_rail") }, 6, 5);
+                ImportResult result = await osm.PlanAllAsync(FixtureCatalogue(), Layer.Rail);
+                return result.Plan.Rail!.Tracks.Submissions.OrderBy(s => s.Start.X).ToArray();
+            }
+            var clear = await Plan(14);
+            Check(clear.Length == 2 && clear[0].End.Z > 10 && clear[0].End.Z <= 14.01 && clear[0].End.Z == clear[1].Start.Z,
+                "paired light rail uses the clear side of its own corridor beside a ramp");
+            Check(Math.Abs(clear[0].Start.Z - 9) < 0.01 && Math.Abs(clear[1].End.Z - 9) < 0.01, "both track ends stay mapped");
+            var blocked = await Plan(4);
+            Check(blocked.Length == 2 && Math.Abs(blocked[0].End.Z - 9) < 0.01, "no shift when the second alignment also overlaps");
+        }
+
         private static async Task ParallelTramTracksPairByDirection()
         {
             async Task<(RoadSubmission[] Track, ImportResult Result)> Twin((string, string)[] a, bool aEast, (string, string)[] b, bool bEast)

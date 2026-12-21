@@ -27,7 +27,7 @@ namespace WorldEngine.Core.Panel
             ("area", new[] { "place", "scaleStepper" }),
             ("build", new[] { "layers" }),
             ("look", new[] { "treeDensity", "smoothing", "mappedGroundPaint", "realSeaFloor" }),
-            ("roads", new[] { "roadClasses", "roadBuilder", "parkingLots" }),
+            ("roads", new[] { "leftHandTraffic", "roadClasses", "roadBuilder", "parkingLots" }),
             ("developer", new[] { "developer" }),
         };
 
@@ -152,6 +152,9 @@ namespace WorldEngine.Core.Panel
                 ForceInvalidShape = Checkbox("forceInvalidShape", PanelTexts.ForceInvalidShape, input.ForceInvalidShape, idle, PanelTexts.ForceInvalidShapeTooltip),
                 RecheckBuiltRoads = Checkbox("recheckBuiltRoads", PanelTexts.RecheckBuiltRoads, input.RecheckBuiltRoads, idle, PanelTexts.RecheckBuiltRoadsTooltip),
                 DiagnosticTables = Checkbox("diagnosticTables", PanelTexts.DiagnosticTables, input.DiagnosticTables, idle, PanelTexts.DiagnosticTablesTooltip),
+                LeftHandTraffic = Checkbox("leftHandTraffic", PanelTexts.LeftHandTraffic, input.LeftHandTraffic,
+                    idle && !input.MapHasContent && layers.Contains(Layer.Roads),
+                    input.TrafficSideUnknown ? PanelTexts.UnknownTrafficSideTooltip : PanelTexts.LeftHandTrafficTooltip),
                 ParkingLots = Checkbox("parkingLots", PanelTexts.ParkingLots, input.ParkingLots, idle, PanelTexts.ParkingLotsTooltip),
                 MappedGroundPaint = Checkbox("mappedGroundPaint", PanelTexts.MappedGroundPaint, input.MappedGroundPaint, idle, PanelTexts.MappedGroundPaintTooltip),
                 RealSeaFloor = Checkbox("realSeaFloor", PanelTexts.RealSeaFloor, input.RealSeaFloor, idle, PanelTexts.RealSeaFloorTooltip),
@@ -170,8 +173,8 @@ namespace WorldEngine.Core.Panel
                 ConfirmCancel = new PanelControl("confirmCancel", PanelTexts.ConfirmCancel, asking, visible: asking),
                 KeepImporting = new PanelControl("keepImporting", PanelTexts.KeepImporting, asking, visible: asking),
                 Back = new PanelControl("back", PanelTexts.Back, state == PanelState.Finished, visible: state == PanelState.Finished),
-                // While generating, the detailed step text says "forced" and "refused": only with the diagnostic tables on (in-game finding 8).
-                Progress = busy ? (input.CancelRequested ? PanelTexts.Stopping : input.DiagnosticTables || input.Step == ImportStep.Parking ? input.Progress : string.Empty)
+                // Show downloads and planning activity. Keep placement retries and refusals in diagnostics.
+                Progress = busy ? RunningProgress(input)
                     : input.Refusal != ImportRefusal.None ? PanelTexts.RefusalLine(input.Refusal, input.RefusalDetail)
                     : PanelTexts.EndLine(input.End, input.EndDetail),
                 Clock = busy ? PanelTexts.Clock(input.Elapsed) : string.Empty,
@@ -182,7 +185,7 @@ namespace WorldEngine.Core.Panel
                 Heading = finished ? PanelTexts.Heading(input.End) : string.Empty,
                 Summary = Summary(input.Report),
                 // A stopped map is partly built: no advice to save it (its line says to start a new map).
-                NextSteps = finished && input.End == ImportEnd.Finished ? PanelTexts.NextSteps : new string[0],
+                NextSteps = finished && input.End == ImportEnd.Finished ? (input.LeftHandTraffic ? PanelTexts.LeftHandNextSteps : PanelTexts.NextSteps) : new string[0],
                 RoadsNeedingAnarchyLine = anarchy,
                 RoadsNeedingAnarchyTooltip = anarchy.Length > 0 ? PanelTexts.RoadsNeedingAnarchyTooltip : string.Empty,
                 // The file name only (Open report folder shows the folder); a failed save says why.
@@ -223,6 +226,15 @@ namespace WorldEngine.Core.Panel
             int count = steps.Count, number = Math.Min(index + 1, count);
             view.StepLine = PanelTexts.StepLine(number, count, input.Step);
             view.BarPercent = Math.Max(0, Math.Min(100, (int)Math.Floor((index + (listed ? share : 0d)) * 100d / count)));
+            // Before the road count arrives show the start of step one. Use its time
+            // estimate only for the bar, reserving the next step for the actual handoff.
+            if (listed && input.Step == ImportStep.Planning)
+            {
+                double estimate = input.Work == null ? double.PositiveInfinity : input.Rates.Seconds(input.Step, input.Work);
+                double fraction = Math.Max(share, input.Elapsed.TotalSeconds / Math.Max(1, estimate));
+                int end = (int)Math.Floor(100d / count);
+                view.BarPercent = Math.Max(1, Math.Min(end - 1, (int)Math.Ceiling(Math.Min(1d, fraction) * 100d / count)));
+            }
             view.ElapsedLine = PanelTexts.ElapsedLine(input.Elapsed);
             double? left = TimeEstimate.Left(steps, input.Step, share, input.Elapsed, input.Work, input.Rates, input.Times);
             view.TimeLeftLine = PanelTexts.TimeLeftLine(left);
@@ -230,6 +242,18 @@ namespace WorldEngine.Core.Panel
                 failed.Contains(s) ? "failed" : i < index ? "done" : i == index && listed ? "current" : "waiting")).ToArray();
             view.Problems = input.Problems.Select(PanelTexts.ProblemLine).ToArray();
             view.MiniBar = new PanelControl("miniBar", PanelTexts.MiniBarLine(number, count, input.Step, left), true);
+        }
+
+        private static string RunningProgress(PanelInput input)
+        {
+            if (input.CancelRequested) return PanelTexts.Stopping;
+            if (input.DiagnosticTables || input.Step == ImportStep.Parking) return input.Progress;
+            if (input.Step != ImportStep.Planning) return string.Empty;
+            // Some progress lines include the entire breakdown of road decisions.
+            string line = input.Progress;
+            if (line.Length <= 120) return line;
+            int end = line.LastIndexOf(' ', 117);
+            return line.Substring(0, end > 0 ? end : 117) + "...";
         }
 
         /// <summary>The work guessed from the place check of the place shown, at the Scale shown; null before the check has finished.</summary>
@@ -308,6 +332,22 @@ namespace WorldEngine.Core.Panel
             double.TryParse((text ?? string.Empty).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
             && !double.IsNaN(value) && value >= -limit && value <= limit;
 
+        /// <summary>Shared by the coordinate fields and the place picker. Only a new
+        /// valid centre can replace the player's own choice.</summary>
+        public static void EditCoordinates(PanelInput input, string latitude, string longitude)
+        {
+            input.Latitude = latitude;
+            input.Longitude = longitude;
+            input.PlaceName = string.Empty;
+            if (!HasPlace(input) || input.MapHasContent || input.Busy) return;
+            var centre = (double.Parse(latitude, CultureInfo.InvariantCulture), double.Parse(longitude, CultureInfo.InvariantCulture));
+            if (input.TrafficCentre == centre) return;
+            input.TrafficCentre = centre;
+            bool? left = TrafficSide.LeftAt(centre.Item1, centre.Item2);
+            input.TrafficSideUnknown = !left.HasValue;
+            if (left.HasValue) input.LeftHandTraffic = left.Value;
+        }
+
         /// <summary>
         /// The place picked from the search (or typed in it as coordinates): "latitude|longitude|name",
         /// the name empty for coordinates. Sets the place and its name and tells the interface to drop
@@ -320,8 +360,7 @@ namespace WorldEngine.Core.Panel
             if (parts.Length < 2) return false;
             var place = new PanelInput { Latitude = parts[0].Trim(), Longitude = parts[1].Trim() };
             if (!HasPlace(place)) return false;
-            input.Latitude = place.Latitude;
-            input.Longitude = place.Longitude;
+            EditCoordinates(input, place.Latitude, place.Longitude);
             input.PlaceName = parts.Length > 2 ? parts[2].Trim() : string.Empty;
             input.PlaceVersion++;
             return true;
@@ -360,6 +399,9 @@ namespace WorldEngine.Core.Panel
             input.PlaceName = string.Empty;
             input.PlaceVersion++;
             input.ScalePercent = PanelDefaults.ScalePercent;
+            input.LeftHandTraffic = false;
+            input.TrafficCentre = null;
+            input.TrafficSideUnknown = false;
             input.Checking = false;
             input.PlaceCheck = null;
             input.GoToTargets = Array.Empty<GoToTarget>();

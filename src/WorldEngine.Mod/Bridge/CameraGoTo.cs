@@ -27,7 +27,7 @@ namespace WorldEngine.Mod.Bridge
         public const float Tilt = 45f, Distance = 425f;
 
         /// <summary>Points the camera at (x, z) in CS2 metres; returns the ground height there, or throws when there is no camera.</summary>
-        public static float LookAt(World world, float x, float z)
+        public static float LookAt(World world, float x, float z, float tilt = Tilt, float distance = Distance)
         {
             if (world == null) throw new ArgumentNullException(nameof(world));
             CameraUpdateSystem cameras = world.GetOrCreateSystemManaged<CameraUpdateSystem>();
@@ -36,8 +36,8 @@ namespace WorldEngine.Mod.Bridge
             TerrainHeightData heights = world.GetOrCreateSystemManaged<TerrainSystem>().GetHeightData();
             float ground = heights.isCreated ? TerrainUtils.SampleHeight(ref heights, new float3(x, 0f, z)) : 0f;
             camera.pivot = new Vector3(x, ground, z);
-            camera.rotation = new Vector3(Tilt, 0f, 0f); // heading 0: the camera south of the point, looking north
-            camera.zoom = Distance;
+            camera.rotation = new Vector3(tilt, 0f, 0f); // heading 0: the camera south of the point, looking north
+            camera.zoom = distance;
             cameras.activeCameraController = camera;
             return ground;
         }

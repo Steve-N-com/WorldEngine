@@ -158,6 +158,7 @@ namespace WorldEngine.Core.Panel
         public PanelControl ForceInvalidShape { get; internal set; } = null!;
         public PanelControl RecheckBuiltRoads { get; internal set; } = null!;
         public PanelControl DiagnosticTables { get; internal set; } = null!;
+        public PanelControl LeftHandTraffic { get; internal set; } = null!;
         public PanelControl ParkingLots { get; internal set; } = null!;
         public PanelControl MappedGroundPaint { get; internal set; } = null!;
         public PanelControl RealSeaFloor { get; internal set; } = null!;
@@ -312,6 +313,7 @@ namespace WorldEngine.Core.Panel
             Control(json, "forceInvalidShape", ForceInvalidShape);
             Control(json, "recheckBuiltRoads", RecheckBuiltRoads);
             Control(json, "diagnosticTables", DiagnosticTables);
+            Control(json, "leftHandTraffic", LeftHandTraffic);
             Control(json, "parkingLots", ParkingLots);
             Control(json, "mappedGroundPaint", MappedGroundPaint);
             Control(json, "realSeaFloor", RealSeaFloor);

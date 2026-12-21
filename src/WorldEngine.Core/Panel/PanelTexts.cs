@@ -65,6 +65,9 @@ namespace WorldEngine.Core.Panel
         public const string DiagnosticTables = "Write the diagnostic tables";
         public const string ParkingLots = "Parking lots (trial)";
         public const string MappedGroundPaint = "Mapped rock, scree and tidal flats";
+        public const string LeftHandTraffic = "Left-hand traffic";
+        public const string LeftHandTrafficTooltip = "You can override the driving side set from the map centre. Choose the same side in New Game to keep one-way streets pointing the right way.";
+        public const string UnknownTrafficSideTooltip = "The country is unknown here, so your choice was kept. Turn on to drive on the left and match this choice in New Game.";
         public const string RealSeaFloor = "Real sea floor";
         /// <summary>Under Advanced, Roads; shown only while Road Builder is installed (ticket #88).</summary>
         public const string UseRoadBuilder = "Use Road Builder roads (more accurate; the map then needs Road Builder and World Engine to load)";
@@ -404,6 +407,9 @@ namespace WorldEngine.Core.Panel
             "2. Save it.",
             "3. Find it under New Game, Custom Maps.",
         };
+
+        public static readonly IReadOnlyList<string> LeftHandNextSteps =
+            NextSteps.Append("4. Turn on left-hand traffic in New Game to keep one-way streets pointing the right way.").ToArray();
 
         /// <summary>The fixed limits of the beta (spec #82).</summary>
         public static readonly IReadOnlyList<string> KnownLimits = new[]

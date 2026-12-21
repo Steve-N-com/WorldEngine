@@ -27,6 +27,7 @@ namespace WorldEngine.Core.Tests
             checks += await InnsbruckForestsGetTreesAndWaterGetsNone();
             checks += await TheCapHoldsAtEveryDensity();
             checks += ThinningIsEvenAcrossTheMap();
+            checks += ParkLawnsKeepTheirTreesAHectareAtEveryDensity();
             checks += await TheSameRequestGivesTheSameTrees();
             checks += await DavisParksAndOrchardsGetTrees();
             checks += await MappedTreesNeedNoLandCover();
@@ -282,6 +283,25 @@ namespace WorldEngine.Core.Tests
             Check(Trees.TreeScatter.Cap(TreeDensity.Medium) == 500000, "the default density caps at 500 thousand trees");
             Check(Trees.TreeScatter.Cap(TreeDensity.High) == 1500000, "the High density caps at 1.5 million trees");
             return checks + 2;
+        }
+
+        private static int ParkLawnsKeepTheirTreesAHectareAtEveryDensity()
+        {
+            // A park everywhere: High's finer spacing must not turn the lawns into woods (Aldrich Park, Irvine, 2026-12-10).
+            const double size = 2000;
+            Func<double, double, TreeOrigin?> park = (x, z) => TreeOrigin.Park;
+            var none = new Trees.KeepClear[0];
+            double PerHectare(TreeDensity d) => Trees.TreeScatter.Scatter(size, Trees.TreeScatter.Spacing(d), int.MaxValue, park, none, false, CancellationToken.None).Trees.Count / (size * size / 10000d);
+            double medium = PerHectare(TreeDensity.Medium), high = PerHectare(TreeDensity.High);
+            Check(Math.Abs(medium - Trees.TreeScatter.ParkTreesPerHectare) < 1.5 && Math.Abs(high - Trees.TreeScatter.ParkTreesPerHectare) < 1.5,
+                "park lawns get about " + Trees.TreeScatter.ParkTreesPerHectare.ToString("0.0") + " trees a hectare at Medium and High: " + medium.ToString("0.0") + " and " + high.ToString("0.0"));
+            Check(Trees.TreeScatter.ParkShareAt(Trees.TreeScatter.Spacing(TreeDensity.Medium)) == Trees.TreeScatter.ParkShare
+                && Trees.TreeScatter.ParkShareAt(Trees.TreeScatter.Spacing(TreeDensity.Low)) == Trees.TreeScatter.ParkShare, "Medium and Low keep the park share");
+            Check(Trees.TreeScatter.ParkGroveKeep(Trees.TreeScatter.Spacing(TreeDensity.Medium)) == 1d && Trees.TreeScatter.ParkGroveKeep(Trees.TreeScatter.Spacing(TreeDensity.Low)) == 1d,
+                "park groves are thinned only at High");
+            double grove = Trees.TreeScatter.ParkGroveKeep(Trees.TreeScatter.Spacing(TreeDensity.High)) * Trees.TreeScatter.TreeCoverShare * 10000d / 36d;
+            Check(Math.Abs(grove - Trees.TreeScatter.ParkGroveTreesPerHectare) < 0.01, "park groves at High keep " + grove.ToString("0") + " trees a hectare");
+            return 4;
         }
 
         private static int ThinningIsEvenAcrossTheMap()

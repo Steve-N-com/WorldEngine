@@ -151,7 +151,7 @@ namespace WorldEngine.Core.Import
         internal uint Seed(int tree) => _seeds[tree];
 
         /// <summary>
-        /// True where palms suit the place: near the equator and on mild dry coasts.
+        /// True where palms suit the place: near the equator, in hot deserts and on mild dry coasts.
         /// </summary>
         public bool WarmClimate { get; }
 
@@ -262,11 +262,13 @@ namespace WorldEngine.Core.Import
             public Pools(object key, IReadOnlyList<TreeClass> list, double[] weights, bool warm, TreeGenus[]? genera = null)
             {
                 List = key;
+                int[] eligible = Enumerable.Range(0, list.Count).Where(i => weights[i] > 0).ToArray();
+                if (eligible.Length == 0) throw new InvalidOperationException("No species in the catalogue can grow in this biome.");
                 if (genera != null)
-                    _byGenus = Enumerable.Range(0, list.Count).Where(i => list[i] != TreeClass.Bush).GroupBy(i => genera[i]).ToDictionary(g => g.Key, g => g.ToArray());
+                    _byGenus = eligible.Where(i => list[i] != TreeClass.Bush).GroupBy(i => genera[i]).ToDictionary(g => g.Key, g => g.ToArray());
                 int[] Of(params TreeClass[] classes) =>
-                    Enumerable.Range(0, list.Count).Where(i => classes.Contains(list[i]) && (list[i] != TreeClass.Palm || warm)).ToArray();
-                int[] First(params int[][] options) => options.FirstOrDefault(o => o.Length > 0) ?? Enumerable.Range(0, list.Count).ToArray();
+                    eligible.Where(i => classes.Contains(list[i]) && (list[i] != TreeClass.Palm || warm)).ToArray();
+                int[] First(params int[][] options) => options.FirstOrDefault(o => o.Length > 0) ?? eligible;
                 // Palms join the broadleaf stands where the place is warm.
                 int[] broadleaf = Of(TreeClass.Broadleaf, TreeClass.Palm), conifer = Of(TreeClass.Conifer), fruit = Of(TreeClass.Fruit),
                     bush = Of(TreeClass.Bush), trees = Of(TreeClass.Broadleaf, TreeClass.Palm, TreeClass.Conifer, TreeClass.Fruit);

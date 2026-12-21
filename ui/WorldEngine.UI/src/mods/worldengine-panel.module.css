@@ -5,7 +5,9 @@
    The game's interface engine sets the rules this file keeps: flexbox only and no gap (margins instead), no
    :disabled, a variable only in a single-value property (never in a shorthand such as border), and one piece of
    text per element. */
-.anchor { position:absolute; top:7rem; right:10rem; z-index:1200; display:flex; flex-direction:column; align-items:flex-end; pointer-events:none; color:#eaf2f6; font-size:var(--fontSizeS); }
+.menuAnchor,.anchor { position:absolute; top:7rem; right:10rem; z-index:1200; display:flex; flex-direction:column; align-items:flex-end; pointer-events:none; color:#eaf2f6; font-size:var(--fontSizeS); }
+
+.menuAnchor { top:64rem; right:32rem; }
 
 /* The button that opens the panel: in the top right corner, in line with the editor's own bars. */
 .toggle { pointer-events:auto; height:36rem; padding:0 16rem; border:1rem solid rgba(255,255,255,.14); border-radius:4rem; color:#eaf2f6; background-color:rgba(22,28,37,.94); font-size:var(--fontSizeS); font-weight:bold; letter-spacing:.4rem; }

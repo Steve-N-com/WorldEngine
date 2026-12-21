@@ -81,12 +81,15 @@ namespace WorldEngine.Core.Roads
         internal RoadType? TramVariant(RoadType type, bool forward, bool backward) => RoadBuilderTramTypes.FirstOrDefault(t =>
             t.TramVariantOf == type.PrefabId && t.BuiltInTramForward == forward && t.BuiltInTramBackward == backward);
 
-        public RoadCatalogue WithRoadBuilderTypes(IEnumerable<RoadType> types)
+        internal IReadOnlyCollection<string> MedianTrialWays { get; private set; } = Array.Empty<string>();
+
+        public RoadCatalogue WithRoadBuilderTypes(IEnumerable<RoadType> types, IEnumerable<string>? medianTrialWays = null)
         {
             RoadType[] custom = types.ToArray();
             if (custom.Any(t => !t.IsRoadBuilder)) throw new ArgumentException("Expected Road Builder types.", nameof(types));
             return custom.Length == 0 && RoadBuilderTypes.Count == 0 && RoadBuilderTramTypes.Count == 0 ? this
-                : new RoadCatalogue(GameVersion, VanillaTypes.Concat(custom), ProvisionalNote, Tracks, Paths, PathsProvisionalNote);
+                : new RoadCatalogue(GameVersion, VanillaTypes.Concat(custom), ProvisionalNote, Tracks, Paths, PathsProvisionalNote)
+                { MedianTrialWays = medianTrialWays?.ToArray() ?? Array.Empty<string>() };
         }
 
         /// <summary>The game's walking and cycling paths (PathwayPrefab), empty when the export lists none.</summary>

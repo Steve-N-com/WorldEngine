@@ -28,34 +28,69 @@ namespace WorldEngine.Core.Import
             }
         }
 
+        // The report and the last road edits use the same sampled centre lines and junction rule.
+        internal sealed class Grid
+        {
+            private readonly Dictionary<(int, int), List<Span>> _cells = new Dictionary<(int, int), List<Span>>();
+
+            private readonly int _steps;
+
+            internal Grid(int steps = Steps) => _steps = steps;
+
+            private IEnumerable<Span> Spans(RoadSubmission piece)
+            {
+                if (piece.Level != 0) yield break;
+                RoadPoint start = piece.Start;
+                for (int step = 1; step <= _steps; step++)
+                {
+                    RoadPoint end = RoadsFinish.PointAt(piece, step / (double)_steps);
+                    yield return new Span(piece, start, end);
+                    start = end;
+                }
+            }
+
+            public void Add(RoadSubmission piece)
+            {
+                foreach (Span span in Spans(piece))
+                    foreach (var cell in span.Cells())
+                    {
+                        if (!_cells.TryGetValue(cell, out var seen)) _cells.Add(cell, seen = new List<Span>());
+                        seen.Add(span);
+                    }
+            }
+
+            public void Remove(RoadSubmission piece)
+            {
+                foreach (var cell in Spans(piece).SelectMany(s => s.Cells()).Distinct())
+                    _cells[cell].RemoveAll(s => s.Piece == piece);
+            }
+
+            public IEnumerable<(RoadSubmission Other, RoadPoint At)> Hits(RoadSubmission piece)
+            {
+                foreach (Span span in Spans(piece))
+                    foreach (var cell in span.Cells())
+                        if (_cells.TryGetValue(cell, out var seen))
+                            foreach (Span other in seen)
+                                if (other.Piece != piece && Crosses(span, other, out RoadPoint at))
+                                    yield return (other.Piece, at);
+            }
+        }
+
         public static int Report(IReadOnlyList<RoadSubmission> pieces, List<ReportEntry> report)
         {
-            var grid = new Dictionary<(int, int), List<Span>>();
+            var grid = new Grid();
             var clashes = new Dictionary<string, Dictionary<string, RoadPoint>>(StringComparer.Ordinal);
             var pairs = new HashSet<(RoadSubmission, RoadSubmission)>();
             foreach (RoadSubmission piece in pieces)
             {
-                if (piece.Level != 0) continue;
-                RoadPoint start = piece.Start;
-                for (int step = 1; step <= Steps; step++)
+                foreach (var hit in grid.Hits(piece))
                 {
-                    RoadPoint end = RoadsFinish.PointAt(piece, step / (double)Steps);
-                    var span = new Span(piece, start, end);
-                    foreach (var cell in span.Cells())
-                    {
-                        if (!grid.TryGetValue(cell, out var seen)) grid.Add(cell, seen = new List<Span>());
-                        foreach (Span other in seen)
-                        {
-                            if (other.Piece == piece || !Crosses(span, other, out RoadPoint at)) continue;
-                            pairs.Add((other.Piece, piece));
-                            if (other.Piece.Feature == piece.Feature) continue;
-                            Add(piece.Feature, other.Piece.Feature, at);
-                            Add(other.Piece.Feature, piece.Feature, at);
-                        }
-                        seen.Add(span);
-                    }
-                    start = end;
+                    pairs.Add((hit.Other, piece));
+                    if (hit.Other.Feature == piece.Feature) continue;
+                    Add(piece.Feature, hit.Other.Feature, hit.At);
+                    Add(hit.Other.Feature, piece.Feature, hit.At);
                 }
+                grid.Add(piece);
             }
 
             for (int i = 0; i < report.Count; i++)

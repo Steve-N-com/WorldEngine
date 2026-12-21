@@ -145,22 +145,30 @@ namespace WorldEngine.Mod.Bridge
                 _buildNote = text.Append("; no built road runs through the lot").ToString();
                 return null;
             }
-            // The aisle is as wide as the roads built along the mapped aisles, so no stall lies on a road.
-            float[] along = area.Layout.Aisles.Where(a => a.Mapped).Select(a =>
+            // Measure each mapped segment against the built road snapshot. Core uses
+            // that width for this segment's stalls and for clearance from other rows.
+            double DriveWidth(RoadPoint a, RoadPoint b)
             {
-                float2 mid = new float2((float)(a.A.X + a.B.X) / 2f, (float)(a.A.Z + a.B.Z) / 2f);
-                return roads.Where(r => r.Road).OrderBy(r => MathUtils.Distance(r.Curve.xz, mid, out _)).Select(r => MathUtils.Distance(r.Curve.xz, mid, out _) <= 4f ? r.Width : 0f).First();
-            }).Where(w => w > 0f).ToArray();
-            if (along.Length != 0) spec.AisleWidth = Math.Max(spec.AisleWidth, along.Max());
-            text.Append("; ").Append(roads.Count).Append(" built road pieces over the lot, aisle taken as ").Append(F((float)spec.AisleWidth)).Append(" m wide");
+                var mid = new float2((float)((a.X + b.X) / 2), (float)((a.Z + b.Z) / 2));
+                float nearest = 4f, width = 0f;
+                foreach (var road in roads)
+                {
+                    if (!road.Road) continue;
+                    float distance = MathUtils.Distance(road.Curve.xz, mid, out _);
+                    if (distance > nearest || distance == nearest && width != 0f) continue;
+                    nearest = distance;
+                    width = road.Width;
+                }
+                return width;
+            }
+            text.Append("; ").Append(roads.Count).Append(" built road pieces over the lot, widths measured per aisle");
 
-            ParkingLotLayout layout = ParkingLots.Layout(area.Layout.Outline, area.MappedAisles, spec);
+            ParkingLotLayout layout = ParkingLots.Layout(area.Layout.Outline, area.MappedAisles, spec, DriveWidth);
             if (layout.Skipped.Length != 0)
             {
                 _buildNote = text.Append("; with the game's sizes it is not laid out: ").Append(layout.Skipped).ToString();
                 return null;
             }
-            _reach = (float)(spec.AisleWidth / 2d + spec.StallDepth / 2d) + 1.5f;
             _roads = roads;
             _buildNote = text.ToString();
             return layout;
@@ -241,10 +249,17 @@ namespace WorldEngine.Mod.Bridge
         private List<(Entity Edge, Bezier4x3 Curve, float Width, bool Road)> _roads = new List<(Entity, Bezier4x3, float, bool)>();
         private float _depth, _width;
         private float2 _corner;
-        private float _reach;
         private Entity _lot, _carrier;
         private int _nextStall, _ownedAisles;
+        private float4[]? _roadBoxes;
         private readonly HashSet<Entity> _aislesWithStalls = new HashSet<Entity>();
+
+        /// <summary>Time spent in <see cref="PlaceStalls"/> itself, over how many calls (one a frame), and the longest call.</summary>
+        public double PlaceMilliseconds, LongestPlaceMilliseconds;
+        public int PlaceCalls;
+
+        /// <summary>How far a point lies outside a box (min x, min z, max x, max z); 0 inside.</summary>
+        private static float BoxDistance(float4 box, float2 p) => math.length(math.max(math.max(box.xy - p, p - box.zw), 0f));
 
         /// <summary>
         /// Some frames after <see cref="Build"/>, again before the game's ModificationSystem: the stalls, owned by the lot.
@@ -269,8 +284,20 @@ namespace WorldEngine.Mod.Bridge
                 return true;
             }
 
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             TerrainHeightData heights = _world.GetOrCreateSystemManaged<TerrainSystem>().GetHeightData(true);
             EntityArchetype archetype = _manager.GetComponentData<ObjectData>(_stall).m_Archetype;
+            // Each road's box (its control points bound the curve), so most roads are passed over without measuring.
+            if (_roadBoxes == null)
+            {
+                _roadBoxes = new float4[_roads.Count];
+                for (int i = 0; i < _roads.Count; i++)
+                {
+                    Bezier4x3 c = _roads[i].Curve;
+                    _roadBoxes[i] = new float4(math.min(math.min(c.a.xz, c.b.xz), math.min(c.c.xz, c.d.xz)), math.max(math.max(c.a.xz, c.b.xz), math.max(c.c.xz, c.d.xz)));
+                }
+            }
+            float corner = math.length(new float2(_depth / 2f, _width / 2f));
             var aisles = new HashSet<Entity>();
             int end = Math.Min(StallCount, _nextStall + batchSize);
             for (; _nextStall < end; _nextStall++)
@@ -281,8 +308,10 @@ namespace WorldEngine.Mod.Bridge
                 // A stall that another road, a path or a track runs through is left off.
                 float2 along = new float2((float)stall.HeadingX, (float)stall.HeadingZ), side = new float2(along.y, -along.x);
                 bool crossed = false;
-                foreach ((Entity Edge, Bezier4x3 Curve, float Width, bool Road) net in _roads)
+                for (int r = 0; r < _roads.Count && !crossed; r++)
                 {
+                    (Entity Edge, Bezier4x3 Curve, float Width, bool Road) net = _roads[r];
+                    if (BoxDistance(_roadBoxes[r], position.xz) >= corner + net.Width / 2f) continue;
                     for (int a = -1; a <= 1 && !crossed; a++)
                         for (int b = -1; b <= 1 && !crossed; b += 2)
                             crossed = MathUtils.Distance(net.Curve.xz, position.xz + along * (a * (_depth / 2f - RoadClearance)) + side * (b * (_width / 2f - 0.1f)), out _) < net.Width / 2f;
@@ -301,10 +330,11 @@ namespace WorldEngine.Mod.Bridge
                 else _manager.AddComponentData(entity, new Attached(_carrier, Entity.Null, 0f));
 
                 Entity beside = Entity.Null;
-                float best = _reach;
-                foreach ((Entity Edge, Bezier4x3 Curve, float Width, bool Road) road in _roads)
+                float best = (float)stall.Reach + 1.5f;
+                for (int r = 0; r < _roads.Count; r++)
                 {
-                    if (!road.Road) continue;
+                    (Entity Edge, Bezier4x3 Curve, float Width, bool Road) road = _roads[r];
+                    if (!road.Road || BoxDistance(_roadBoxes[r], position.xz) >= best) continue;
                     float d = MathUtils.Distance(road.Curve.xz, position.xz, out _);
                     if (d < best) { best = d; beside = road.Edge; }
                 }
@@ -320,6 +350,10 @@ namespace WorldEngine.Mod.Bridge
                 _manager.GetBuffer<Game.Net.SubNet>(_lot).Add(new Game.Net.SubNet(edge));
                 _ownedAisles++;
             }
+            double spent = clock.Elapsed.TotalMilliseconds;
+            PlaceMilliseconds += spent;
+            PlaceCalls++;
+            LongestPlaceMilliseconds = Math.Max(LongestPlaceMilliseconds, spent);
             if (_nextStall < StallCount) return false;
             note = "Parking lot trial, stalls: " + Crossed + " left off because a road, path or track runs through them; "
                 + _stalls.Count + " markings placed, " + _stalls.Count(s => s.Attached) + " with a built road beside them; "

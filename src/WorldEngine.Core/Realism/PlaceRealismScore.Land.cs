@@ -160,7 +160,7 @@ namespace WorldEngine.Core.Realism
 
                 area[cell] += origin switch
                 {
-                    TreeOrigin.Park => scatterArea / TreeScatter.ParkShare,
+                    TreeOrigin.Park => scatterArea / TreeScatter.ParkShareAt(spacing),
                     TreeOrigin.Orchard => scatterArea / TreeScatter.OrchardShare,
                     TreeOrigin.Mapped => mappedArea,
                     _ => scatterArea / TreeScatter.TreeCoverShare

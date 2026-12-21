@@ -248,6 +248,18 @@ SOFTWARE.
   (https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits);
   credited as "U.S. Geological Survey, Mineral Resources Data System (MRDS)".
 
+## Driving side by map centre
+
+Made with [Natural Earth](https://www.naturalearthdata.com/), Admin 0
+Countries at 1:10 million, version 5.1.2. The boundaries are
+[public domain](https://www.naturalearthdata.com/about/terms-of-use/).
+The offline grid in `src/WorldEngine.Core/Panel/traffic-side.gz` stores only
+the driving side of land cells at 0.01 degree resolution. The build tool
+`tools/traffic/make_grid.py` records the input version and checksum.
+Driving conventions were checked against [World Standards](https://www.worldstandards.eu/cars/list-of-left-driving-countries/).
+Small islands, borders and coasts can be approximate. Unclassified cells
+leave the player's choice unchanged.
+
 ## Map data downloaded while generating
 
 None of this data is shipped with the mod; it is downloaded for the map's area

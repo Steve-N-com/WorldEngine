@@ -204,7 +204,8 @@ namespace WorldEngine.Core.Import
             foreach (RoadSubmission s in roadSubs) { roadEnds[s.StartEndpoint] = s.Start; roadEnds[s.EndEndpoint] = s.End; }
             var widths = catalogue.Types.GroupBy(t => t.PrefabId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().WidthMeters, StringComparer.Ordinal);
             foreach (TrackType t in catalogue.Tracks) if (!widths.ContainsKey(t.PrefabId)) widths.Add(t.PrefabId, t.WidthMeters);
-            var index = new RoadIndex(roadSubs, s => (widths.TryGetValue(s.PrefabId, out double w) ? w : Trees.NetworkCorridors.UnknownWidthMetres) / 2d);
+            var index = new RoadIndex(roadSubs, s => (widths.TryGetValue(s.PrefabId, out double w) ? w : Trees.NetworkCorridors.UnknownWidthMetres) / 2d,
+                roads?.BeforeSpread);
             // Streets whose road type has sidewalks of its own: the game's street roads and alleys (narrow ones), not motorways, gravel roads or quays.
             var sidewalkTypes = new HashSet<string>(catalogue.Types.Where(t => t.IsRoadBuilder ? t.Sidewalks == 2
                 : !t.Highway && (RoadTypeFamilies.Of(t) == RoadTypeFamily.Street || RoadTypeFamilies.Of(t) == RoadTypeFamily.Alley))
@@ -1397,8 +1398,12 @@ namespace WorldEngine.Core.Import
             private readonly List<(int Road, double T0, double T1, RoadPoint A, RoadPoint B)> _segments = new List<(int, double, double, RoadPoint, RoadPoint)>();
             private readonly Dictionary<(int, int), List<int>> _grid = new Dictionary<(int, int), List<int>>();
 
-            public RoadIndex(IReadOnlyList<RoadSubmission> roads, Func<RoadSubmission, double> halfWidth)
+            private readonly IReadOnlyDictionary<RoadSubmission, RoadSubmission>? _beforeSpread;
+
+            public RoadIndex(IReadOnlyList<RoadSubmission> roads, Func<RoadSubmission, double> halfWidth,
+                IReadOnlyDictionary<RoadSubmission, RoadSubmission>? beforeSpread = null)
             {
+                _beforeSpread = beforeSpread;
                 Roads = roads;
                 HalfWidths = roads.Select(halfWidth).ToArray();
                 MaxHalfWidth = HalfWidths.Length == 0 ? 0 : HalfWidths.Max();
@@ -1501,14 +1506,37 @@ namespace WorldEngine.Core.Import
                         {
                             var s = _segments[k];
                             if (!eligible[s.Road]) continue;
-                            double sx = s.B.X - s.A.X, sz = s.B.Z - s.A.Z, l2 = sx * sx + sz * sz;
-                            if (l2 <= 0) continue;
-                            double f = Math.Max(0, Math.Min(1, ((p.X - s.A.X) * sx + (p.Z - s.A.Z) * sz) / l2));
-                            if (Distance(p, new RoadPoint(s.A.X + sx * f, s.A.Z + sz * f)) > HalfWidths[s.Road] + gap) continue;
-                            if (Math.Abs(sx * dx + sz * dz) / (Math.Sqrt(l2) * dl) >= cosAlong) return s.Road;
+                            double reach = HalfWidths[s.Road] + gap;
+                            if (!Parallel(s.A, s.B, reach)) continue;
+                            // A final bend or sideways shift cannot turn an independent
+                            // path into a sidewalk. Confirm against the earlier course.
+                            if (_beforeSpread == null || !_beforeSpread.TryGetValue(Roads[s.Road], out var before)
+                                || WasBeside(before, reach)) return s.Road;
                         }
                     }
                 return -1;
+
+                bool WasBeside(RoadSubmission road, double reach)
+                {
+                    int n = Math.Max(4, (int)Math.Ceiling(RoadsFinish.LengthOf(road) / SampleMetres));
+                    RoadPoint a = road.Start;
+                    for (int i = 1; i <= n; i++)
+                    {
+                        RoadPoint b = RoadsFinish.PointAt(road, i / (double)n);
+                        if (Parallel(a, b, reach)) return true;
+                        a = b;
+                    }
+                    return false;
+                }
+
+                bool Parallel(RoadPoint a, RoadPoint b, double reach)
+                {
+                    double sx = b.X - a.X, sz = b.Z - a.Z, l2 = sx * sx + sz * sz;
+                    if (l2 <= 0) return false;
+                    double f = Math.Max(0, Math.Min(1, ((p.X - a.X) * sx + (p.Z - a.Z) * sz) / l2));
+                    return Distance(p, new RoadPoint(a.X + sx * f, a.Z + sz * f)) <= reach
+                        && Math.Abs(sx * dx + sz * dz) / (Math.Sqrt(l2) * dl) >= cosAlong;
+                }
             }
 
             private static int CellOf(double v) => (int)Math.Floor(v / Cell);

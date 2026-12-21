@@ -98,8 +98,32 @@ namespace WorldEngine.Core.Tests
             Check(report.Built == 0 && report.Entries.All(e => e.Outcome == Outcome.Skipped && e.Reason.Length > 0)
                 && report.Notes.Any(n => n.Contains("osm:relation:62")),
                 "a built-up area with no mapped part at all still leaves every fence out, with a reason");
-            Console.WriteLine("Fences tests: PASS (18 checks)");
-            return 18;
+            // Neither download can finish until the other starts. Waiting until the
+            // placement pass to fetch the fences would deadlock on the climate result.
+            var concurrent = new ConcurrentSource();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            result = await ImportPlanner.PlanAsync(new ImportRequest(0, 0, new[] { Layer.Climate, Layer.Fences }, 2000)
+                { FencePrefab = request.FencePrefab, HedgePrefab = request.HedgePrefab }, concurrent, null, deadline.Token);
+            Check(result.Plan.Fences?.Submissions.Count == 2 && concurrent.Fences.Fetches == 1,
+                "fences download during another Layer and placement reuses the answer");
+            Console.WriteLine("Fences tests: PASS (19 checks)");
+            return 19;
+        }
+
+        private sealed class ConcurrentSource : ISourceData
+        {
+            public readonly FenceSource Fences = new FenceSource();
+            private readonly TaskCompletionSource<bool> _fences = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource<bool> _climate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public async Task<SourceResponse> FetchAsync(DownloadRequestSpec request, CancellationToken token)
+            {
+                bool fence = request.Identity.Provider.DatasetId.Value == "osm-fences-and-blocks";
+                (fence ? _fences : _climate).TrySetResult(true);
+                await (fence ? _climate : _fences).Task.WaitAsync(token);
+                return fence ? await Fences.FetchAsync(request, token)
+                    : SourceResponse.Failed(System.Net.HttpStatusCode.ServiceUnavailable, "offline");
+            }
         }
 
         private static void Check(bool condition, string message)

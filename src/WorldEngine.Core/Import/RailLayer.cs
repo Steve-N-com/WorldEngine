@@ -226,7 +226,11 @@ namespace WorldEngine.Core.Import
                 report.Add(new ReportEntry(Outcome.Approximated, "Tram tracks on streets", "the Roads Layer is not part of this Import, so every tram line is built as a track of its own"));
 
             // Side by side single tracks: one double track.
-            int pairs = Pair(edges.Where(e => e.Kind == Kind.Train && !e.Dropped).ToList(), edges, outcome) + Pair(edges.Where(e => e.Kind == Kind.Tram && !e.Dropped && !e.OnStreet).ToList(), edges, outcome);
+            var crossings = CrossingNodes(dataset);
+            var protectedNodes = BufferStops(dataset);
+            protectedNodes.UnionWith(crossings);
+            int pairs = Pair(edges.Where(e => e.Kind == Kind.Train && !e.Dropped).ToList(), edges, outcome, protectedNodes)
+                + Pair(edges.Where(e => e.Kind == Kind.Tram && !e.Dropped && !e.OnStreet).ToList(), edges, outcome);
 
             // Open tram track ends just off the end of a street's tram tracks: moved onto it, so the two join.
             string? streetEnds = roads == null ? null : JoinStreetEnds(edges, roads, catalogue, outcome);
@@ -235,7 +239,7 @@ namespace WorldEngine.Core.Import
             // (CourseSplitSystem merges it with the road's node, or splits the road there) where no level crossing is mapped.
             RoadFootprints? footprints = roads == null ? null : new RoadFootprints(roads, catalogue);
             var clearing = new Clearing();
-            if (footprints != null) ClearWayEnds(edges, footprints, catalogue, CrossingNodes(dataset), levels, outcome, clearing);
+            if (footprints != null) ClearWayEnds(edges, footprints, catalogue, crossings, levels, outcome, clearing);
 
             // Track types.
             var pieces = new List<RoadSubmission>();
@@ -248,7 +252,7 @@ namespace WorldEngine.Core.Import
                     continue;
                 }
                 if (note != null) Note(outcome, e.Feature, Outcome.Approximated, note);
-                pieces.AddRange(Submit(e, type, levels.ContainsKey(RoadsLayer.SourceId(e.Way)) ? null : footprints, clearing));
+                pieces.AddRange(Submit(e, type, levels.ContainsKey(RoadsLayer.SourceId(e.Way)) ? null : footprints, clearing, outcome));
             }
             report.AddRange(outcome.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new ReportEntry(p.Value.Outcome, p.Key, string.Join("; ", p.Value.Reasons.Distinct(StringComparer.Ordinal)))));
             if (fromTiles) RoadSources.MarkFromTiles(report, firstEntry, "railway ", RoadSources.TilesRailReason);
@@ -689,7 +693,7 @@ namespace WorldEngine.Core.Import
         /// way of its own) become one double track: the longer keeps its line, the other is left out
         /// and its ends join the kept track's nearest junction. Crossovers between them go.
         /// </summary>
-        private static int Pair(List<Edge> edges, List<Edge> outer, Dictionary<string, (Outcome Outcome, List<string> Reasons)> outcome)
+        private static int Pair(List<Edge> edges, List<Edge> outer, Dictionary<string, (Outcome Outcome, List<string> Reasons)> outcome, HashSet<long>? protectedNodes = null)
         {
             var grid = new Dictionary<(long, long), List<(Edge Edge, RoadPoint A, RoadPoint B)>>();
             var kept = new List<Edge>();
@@ -739,6 +743,7 @@ namespace WorldEngine.Core.Import
             void Count(Dictionary<string, int> d, string id, int by) => d[id] = (d.TryGetValue(id, out int n) ? n : 0) + by;
             foreach (Edge e in edges) { Count(all, e.From, 1); Count(all, e.To, 1); }
             foreach (Edge e in kept) { Count(degree, e.From, 1); Count(degree, e.To, 1); }
+            RestoreThroughTracks();
             var ends = kept.SelectMany(e => new[] { (Id: e.From, At: e.Line[0]), (Id: e.To, At: e.Line[e.Line.Count - 1]) }).GroupBy(x => x.Id, StringComparer.Ordinal).Select(g => g.First()).ToList();
             var remap = new Dictionary<string, (string Id, RoadPoint At)>(StringComparer.Ordinal);
             bool Broken(string id) => degree[id] == 1 && all[id] >= 2;
@@ -875,12 +880,58 @@ namespace WorldEngine.Core.Import
                     Note(outcome, e.Feature, Outcome.Approximated, "a crossover between the two tracks of a double track is left out");
                 }
             }
+            // Removing a crossover can expose another loose end.
+            if (protectedNodes != null)
+            {
+                degree.Clear();
+                foreach (Edge e in kept.Where(e => !e.Dropped)) { Count(degree, e.From, 1); Count(degree, e.To, 1); }
+                RestoreThroughTracks();
+            }
+            foreach (var pair in twinOf)
+                if (pair.Value.Kind == Kind.Tram && pair.Value.Double) (pair.Value.Twins ??= new List<List<RoadPoint>>()).Add(pair.Key.Line);
             foreach (Edge e in twinOf.Keys) Note(outcome, e.Feature, Outcome.Approximated, "runs beside another track: built as one double track with it");
             // A way whose every piece went is not built.
             foreach (IGrouping<string, Edge> g in edges.GroupBy(e => e.Feature, StringComparer.Ordinal))
                 if (g.All(e => e.Dropped) && !g.Any(twinOf.ContainsKey))
                     Note(outcome, g.Key, Outcome.Skipped, "a crossover between the two tracks of a double track, left out");
             return twinOf.Count;
+
+            // Pairing can take just the few metres between switches out of a continuous train line.
+            // Follow that very way before trying any nearby track. Absorb the short part at its loose
+            // end so the surviving switch keeps its mapped position and no tiny track piece is needed.
+            void RestoreThroughTracks()
+            {
+                if (protectedNodes == null) return;
+                var byWay = kept.Where(e => !e.Dropped).ToLookup(e => e.Way);
+                var restored = new List<Edge>();
+                foreach (Edge gap in twinOf.Keys)
+                {
+                    if (gap.Length >= ClearMinimumPieceMetres || gap.From == gap.To
+                        || !degree.TryGetValue(gap.From, out int from) || !degree.TryGetValue(gap.To, out int to)
+                        || Math.Min(from, to) != 1 || Math.Max(from, to) < 2) continue;
+                    string loose = from == 1 ? gap.From : gap.To;
+                    if (!(OsmNode(loose) is long node) || protectedNodes.Contains(node)) continue;
+                    var line = byWay[gap.Way];
+                    Edge? left = line.FirstOrDefault(e => e.To == gap.From);
+                    Edge? right = line.FirstOrDefault(e => e.From == gap.To);
+                    if (left == null || right == null || left == right || left.From == gap.To || right.To == gap.From) continue;
+                    if (from == 1)
+                    {
+                        left.Line.AddRange(gap.Line.Skip(1));
+                        left.To = gap.To;
+                    }
+                    else
+                    {
+                        right.Line.InsertRange(0, gap.Line.Take(gap.Line.Count - 1));
+                        right.From = gap.From;
+                    }
+                    Count(degree, loose, -1);
+                    Count(degree, from == 1 ? gap.To : gap.From, 1);
+                    restored.Add(gap);
+                    Note(outcome, gap.Feature, Outcome.Approximated, "a short section between paired tracks continues along the mapped line to its switch");
+                }
+                foreach (Edge gap in restored) twinOf.Remove(gap);
+            }
         }
 
         /// <summary>
@@ -935,10 +986,13 @@ namespace WorldEngine.Core.Import
             return any == null ? (null, null) : (any, "built as " + any.PrefabId + ": the game has no " + (e.Double ? "double " : "single ") + kind.ToString().ToLowerInvariant() + " track");
         }
 
-        private static IEnumerable<RoadSubmission> Submit(Edge e, TrackType type, RoadFootprints? footprints, Clearing clearing)
+        private static IEnumerable<RoadSubmission> Submit(Edge e, TrackType type, RoadFootprints? footprints, Clearing clearing,
+            Dictionary<string, (Outcome Outcome, List<string> Reasons)> outcome)
         {
             List<RoadCurveFit.Cubic> fitted = footprints == null ? RoadCurveFit.Fit(e.Line, type.WidthMeters / 2d) : FitClear(e.Line, type.WidthMeters / 2d, footprints, 0, clearing);
             if (fitted.Count == 0) yield break;
+            if (footprints != null && e.Twins != null && type.Tracks == 2 && ClearPairedTram(fitted, e.Twins, type.WidthMeters / 2, footprints))
+                Note(outcome, e.Feature, Outcome.Approximated, "the double tram track follows the other mapped track beside the freeway to keep clear of the road");
             var curves = new List<RoadsLayer.Curve>(fitted.Count + 1);
             for (int i = 0; i < fitted.Count; i++)
             {
@@ -951,6 +1005,53 @@ namespace WorldEngine.Core.Import
             if (curves.Count == 1 && curves[0].StartId == curves[0].EndId) curves = curves[0].Halves(e.Id + ":joint:half").ToList();
             foreach (RoadsLayer.Curve c in curves)
                 yield return new RoadSubmission(e.Feature, RoadsLayer.SourceId(e.Way), e.Id, type.PrefabId, c.StartId, c.EndId, c.A, c.B, c.C, c.D, e.Way.Semantics.Name);
+        }
+
+        // A freeway spread can crowd one side of a mapped pair. Only move fitted joints
+        // inside the pair, keeping both ends and tangents. Reject a new road contact anywhere on a changed curve.
+        private static bool ClearPairedTram(List<RoadCurveFit.Cubic> curves, List<List<RoadPoint>> twins, double half, RoadFootprints roads)
+        {
+            var trial = curves.ToList();
+            bool moved = false;
+            for (int i = 1; i < curves.Count; i++)
+            {
+                RoadCurveFit.Cubic left = trial[i - 1], right = trial[i];
+                RoadPoint p = right.A;
+                if (!roads.Contacts(p, half).Any(roads.IsFreeway)) continue;
+                foreach (var line in twins)
+                {
+                    var (k, at, distance) = Project(line, p);
+                    if (distance < PairMinMetres || distance > PairMaxMetres) continue;
+                    RoadPoint u = Unit(line[k], line[k + 1]), v = Unit(p, right.B);
+                    if (Math.Abs(u.X * v.X + u.Z * v.Z) < 0.95) continue;
+                    // Keep a small margin inside the pair where a service road flanks the far side.
+                    double shift = distance;
+                    while (shift >= ClearStepMetres && roads.Contacts(Lerp(p, at, shift / distance), half + 0.25).Any())
+                        shift -= ClearStepMetres;
+                    if (shift < ClearStepMetres) continue;
+                    RoadPoint target = Lerp(p, at, shift / distance);
+                    RoadPoint Shift(RoadPoint h) => new RoadPoint(h.X + target.X - p.X, h.Z + target.Z - p.Z);
+                    trial[i - 1] = new RoadCurveFit.Cubic(left.A, left.B, Shift(left.C), target);
+                    trial[i] = new RoadCurveFit.Cubic(target, Shift(right.B), right.C, right.D);
+                    moved = true;
+                    break;
+                }
+            }
+            if (!moved) return false;
+            for (int i = 0; i < trial.Count; i++)
+            {
+                var c = trial[i];
+                if (Distance(c.A, curves[i].A) == 0 && Distance(c.D, curves[i].D) == 0) continue;
+                if (Distance(c.A, c.D) < ClearMinimumPieceMetres || Distance(c.A, c.B) + Distance(c.B, c.C) + Distance(c.C, c.D) > RoadCurveFit.MaximumLengthMetres
+                    || RoadCurveFit.MinimumRadius(c.A, c.B, c.C, c.D) < half) return false;
+                IEnumerable<RoadSubmission> Contacts(RoadCurveFit.Cubic a) =>
+                    Sample(a.A, a.B, a.C, a.D, 1).SelectMany(p => roads.Contacts(p, half)).Distinct();
+                var previous = new HashSet<RoadSubmission>(Contacts(curves[i]));
+                if (Contacts(c).Any(r => roads.IsFreeway(r) || !previous.Contains(r))) return false;
+            }
+            curves.Clear();
+            curves.AddRange(trial);
+            return true;
         }
 
         // Ticket 181: track ends move at most this far along their track, in steps this long.
@@ -1058,6 +1159,9 @@ namespace WorldEngine.Core.Import
         }
 
         // Nodes where a track may meet a road on purpose: mapped crossings, and nodes shared with a way that is not railway.
+        private static HashSet<long> BufferStops(TransportDataset dataset) =>
+            new HashSet<long>(dataset.Nodes.Where(n => n.Tags.Any(t => t.Key == "railway" && t.Value == "buffer_stop")).Select(n => n.OsmNodeId));
+
         private static HashSet<long> CrossingNodes(TransportDataset dataset)
         {
             var nodes = new HashSet<long>(dataset.Ways.Where(w => w.Semantics.Railway.Length == 0).SelectMany(w => w.OrderedNodeIds));
@@ -1139,7 +1243,7 @@ namespace WorldEngine.Core.Import
                 foreach ((string id, RoadPoint p) in new[] { (s.StartEndpoint, s.Start), (s.EndEndpoint, s.End) })
                     uses[id] = uses.TryGetValue(id, out var u) ? (u.Count + 1, u.At, u.Source) : (1, p, s.SourceId);
             var built = new HashSet<string>(plan.Submissions.Select(s => s.SourceId), StringComparer.Ordinal);
-            var bufferStops = new HashSet<long>(dataset.Nodes.Where(n => n.Tags.Any(t => t.Key == "railway" && t.Value == "buffer_stop")).Select(n => n.OsmNodeId));
+            var bufferStops = BufferStops(dataset);
             var railwayAt = new Dictionary<long, List<TransportWay>>();
             foreach (TransportWay w in dataset.Ways.Where(w => w.Semantics.Railway.Length != 0))
                 foreach (long n in w.OrderedNodeIds.Distinct())
@@ -1189,11 +1293,15 @@ namespace WorldEngine.Core.Import
         {
             // Beyond the road's and the track's half widths: the game's junction corners and curbs reach a little farther.
             private const double MarginMetres = 1.5d;
-            private readonly Dictionary<(long, long), List<(RoadPoint A, RoadPoint B, double Half)>> _cells = new Dictionary<(long, long), List<(RoadPoint, RoadPoint, double)>>();
+            private readonly Dictionary<(long, long), List<(RoadPoint A, RoadPoint B, double Half, RoadSubmission Road)>> _cells =
+                new Dictionary<(long, long), List<(RoadPoint, RoadPoint, double, RoadSubmission)>>();
+            private readonly HashSet<string> _freeways;
+            public bool IsFreeway(RoadSubmission s) => _freeways.Contains(s.PrefabId);
             private readonly double _widest;
 
             public RoadFootprints(RoadsPlan roads, RoadCatalogue catalogue)
             {
+                _freeways = new HashSet<string>(catalogue.Types.Where(t => t.Highway).Select(t => t.PrefabId), StringComparer.Ordinal);
                 var widths = new Dictionary<string, double>(StringComparer.Ordinal);
                 foreach (RoadType t in catalogue.Types) if (!widths.ContainsKey(t.PrefabId)) widths[t.PrefabId] = t.WidthMeters;
                 foreach (RoadSubmission s in roads.Submissions)
@@ -1205,21 +1313,22 @@ namespace WorldEngine.Core.Import
                     for (int i = 0; i + 1 < line.Count; i++)
                         foreach ((long, long) cell in Cells(line[i], line[i + 1], 0))
                         {
-                            if (!_cells.TryGetValue(cell, out var list)) _cells[cell] = list = new List<(RoadPoint, RoadPoint, double)>();
-                            list.Add((line[i], line[i + 1], half));
+                            if (!_cells.TryGetValue(cell, out var list)) _cells[cell] = list = new List<(RoadPoint, RoadPoint, double, RoadSubmission)>();
+                            list.Add((line[i], line[i + 1], half, s));
                         }
                 }
             }
 
             /// <summary>A track this wide (half) with its end here would touch a road.</summary>
-            public bool Covers(RoadPoint p, double trackHalf)
+            public bool Covers(RoadPoint p, double trackHalf) => Contacts(p, trackHalf + MarginMetres).Any();
+
+            public IEnumerable<RoadSubmission> Contacts(RoadPoint p, double trackHalf)
             {
-                double reach = _widest + trackHalf + MarginMetres;
+                double reach = _widest + trackHalf;
                 foreach ((long, long) cell in Cells(p, p, reach))
                     if (_cells.TryGetValue(cell, out var list))
-                        foreach ((RoadPoint a, RoadPoint b, double half) in list)
-                            if (DistanceToSegment(p, a, b) < half + trackHalf + MarginMetres) return true;
-                return false;
+                        foreach (var (a, b, half, road) in list)
+                            if (DistanceToSegment(p, a, b) < half + trackHalf) yield return road;
             }
         }
 
@@ -1256,10 +1365,10 @@ namespace WorldEngine.Core.Import
             return new RoadPoint(p.X, p.Z);
         }
 
-        private static List<RoadPoint> Sample(RoadPoint a, RoadPoint b, RoadPoint c, RoadPoint d)
+        private static List<RoadPoint> Sample(RoadPoint a, RoadPoint b, RoadPoint c, RoadPoint d, double step = Step)
         {
             double length = Distance(a, b) + Distance(b, c) + Distance(c, d);
-            int n = Math.Max(1, (int)Math.Ceiling(length / Step));
+            int n = Math.Max(1, (int)Math.Ceiling(length / step));
             var points = new List<RoadPoint>(n + 1);
             for (int i = 0; i <= n; i++)
             {
@@ -1357,6 +1466,7 @@ namespace WorldEngine.Core.Import
                     return length;
                 }
             }
+            public List<List<RoadPoint>>? Twins { get; set; }
             public bool Double { get; set; }
             public bool Dropped { get; set; }
             public bool OnStreet { get; set; }

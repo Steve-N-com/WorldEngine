@@ -102,7 +102,7 @@ namespace WorldEngine.Core.Tests
             int checks = 0;
 
             // Downtown streets are ordinary two-lane streets: one lane each way (or a one-way street).
-            // L Street is tagged with three lanes: two and a centre turn lane. (5th Street is not
+            // One stretch of L Street has a dedicated backward turn lane. (5th Street is not
             // here: parts of it are tagged with two travel lanes each way.)
             foreach (string street in new[] { "3rd Street", "4th Street", "F Street", "G Street", "L Street" })
             {
@@ -111,6 +111,14 @@ namespace WorldEngine.Core.Tests
                 foreach (RoadSubmission s in pieces)
                 {
                     RoadType t = types[s.PrefabId];
+                    // The recording tags one forward lane and two backward (left|none).
+                    // The asymmetric prefab is oriented with the two lanes going backward.
+                    if (s.SourceId == "osm:way:1347176799")
+                    {
+                        Check(s.PrefabId == "RoadPrefab:Small Road Asymmetric",
+                            "L Street keeps its mapped 1+2 lanes on " + s.PieceId + ", got " + s.PrefabId);
+                        continue;
+                    }
                     // Where the street really is a divided road its merged carriageways keep their lanes.
                     bool divided = s.PrefabId.Contains("Divided");
                     Check(divided || (t.OneWay ? t.ForwardLanes <= 2 : t.ForwardLanes == 1 && t.BackwardLanes == 1), street + " piece " + s.PieceId + " is a two-lane road, not " + s.PrefabId);

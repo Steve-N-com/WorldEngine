@@ -58,7 +58,7 @@ namespace WorldEngine.Core.Import
             Func<RoadSubmission, bool>? keepForFolds = null, Func<RoadSubmission, bool>? surfaceStreet = null,
             Func<RoadSubmission, bool>? highway = null, Func<RoadSubmission, bool>? highwayRamp = null,
             Func<RoadSubmission, bool>? keepForStems = null, HashSet<RoadSubmission>? causeways = null,
-            Func<string, RoadPoint, bool>? forkWithinSource = null)
+            Func<string, RoadPoint, bool>? forkWithinSource = null, Func<RoadSubmission, RoadPoint[]>? rampCourse = null)
         {
             // Ticket #99: why a road's stretches over water were not planned as bridges, for its reason.
             Func<string, string?> waterNote = crossings == null || crossings.Count == 0 ? (f => null) : new Func<string, string?>(f => WaterCrossings.NotBridgedNote(crossings, f));
@@ -151,8 +151,10 @@ namespace WorldEngine.Core.Import
                     using (PlanTiming.Time(layer, "finish: junction folds"))
                         pieces = FoldRepair.Run(pieces, nets, Movable, s => types.TryGetValue(s.PrefabId, out RoadType? t) && t.OneWay, repairs,
                             Minimum, Narrower, ground, counts, surfaceStreet);
+                    int HighwayRank(RoadSubmission p) => highway?.Invoke(p) == true && types.TryGetValue(p.PrefabId, out var t)
+                        && t.OneWay && keepForStems?.Invoke(p) != true ? (highwayRamp?.Invoke(p) == true ? 1 : 0) : -1;
                     using (PlanTiming.Time(layer, "finish: ground junction repair"))
-                        pieces = GroundJunctionRepair.Run(pieces, nets, Movable, Minimum, Narrower, ground, water, repairs);
+                        pieces = GroundJunctionRepair.Run(pieces, nets, Movable, Minimum, Narrower, ground, water, repairs, HighwayRank, rampCourse);
                     progress?.Invoke("Roads: shaped junctions the game would fold: " + counts.Joined.ToString(CultureInfo.InvariantCulture) + " pieces run on through a plain node, "
                         + counts.Moved.ToString(CultureInfo.InvariantCulture) + " plain nodes moved, " + counts.Narrowed.ToString(CultureInfo.InvariantCulture) + " pieces narrowed");
                     foreach (KeyValuePair<string, string> r in repairs)

@@ -26,7 +26,7 @@ namespace WorldEngine.Mod.Import
             try
             {
                 RoadCatalogue catalogue = new RoadPrefabCapabilityInspector(World).BuildCatalogue()
-                    .WithRoadBuilderTypes(_roadBuilderTypes.Values.Select(t => t.Road));
+                    .WithRoadBuilderTypes(_roadBuilderTypes.Values.Select(t => t.Road), ImportExperiments.MedianWays);
                 if (_roadBuilderCataloguePath is { } path)
                 {
                     try { File.WriteAllText(path, catalogue.ToText()); }
@@ -61,6 +61,24 @@ namespace WorldEngine.Mod.Import
             }
         }
 
+        private Game.City.CityConfigurationSystem CityConfig => World.GetOrCreateSystemManaged<Game.City.CityConfigurationSystem>();
+
+        // CS2 saves the side with the map. Set it before lane creation, without flipping
+        // the mapped one-way edges or changing the player's New Game preferences.
+        private void SetTrafficSide(RoadsPlan plan)
+        {
+            var city = CityConfig;
+            if (city.leftHandTraffic != plan.LeftHandTraffic)
+            {
+                if (!_editorMap || !_existingEdges.IsEmpty)
+                    throw new InvalidOperationException("Cannot change traffic side once a network exists.");
+                city.leftHandTraffic = plan.LeftHandTraffic;
+            }
+            string note = "Traffic side: " + (city.leftHandTraffic ? "left" : "right") + ". Choose the same side in New Game.";
+            _report = _report!.WithNote(Layer.Roads, note);
+            ImportLog.Write(note);
+        }
+
         private bool StepRoads(RoadsPlan plan)
         {
             if (plan.Submissions.Count == 0) return Done();
@@ -84,6 +102,7 @@ namespace WorldEngine.Mod.Import
                 }
                 try
                 {
+                    SetTrafficSide(plan);
                     _roads.Begin(plan, patch, census: _roadCensus, diagnosticTables: _diagnosticTables);
                     _roadsStarted = true;
                 }
@@ -209,6 +228,7 @@ namespace WorldEngine.Mod.Import
                     var along = new List<(string, IReadOnlyList<RoadSubmission>)>();
                     if (ImportExperiments.RailPermanent && _alongPlan?.Rail != null) along.Add(("rail", _alongPlan.Rail.Tracks.Submissions));
                     if (ImportExperiments.PathsPermanent && _alongPlan?.Paths != null) along.Add(("paths", _alongPlan.Paths.Network.Submissions));
+                    SetTrafficSide(plan);
                     _permanentRoads.Begin(plan.Submissions, ImportExperiments.PermanentPerFrame, "roads", ImportExperiments.NarrowOverlaps ? plan.NarrowForShape : (Func<RoadSubmission, RoadSubmission?>?)null, along);
                     _roadsStarted = true;
                 }

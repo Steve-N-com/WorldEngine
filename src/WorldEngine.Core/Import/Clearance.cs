@@ -61,15 +61,18 @@ namespace WorldEngine.Core.Import
 
         /// <summary>The pairs of <paramref name="pieces"/> whose outlines overlap (see <see cref="Overlap"/>).</summary>
         internal static List<Overlap> Overlaps(IReadOnlyList<RoadSubmission> pieces, Func<RoadSubmission, double> width, Func<double, double, double> ground, int? focus = null,
-            Func<int, bool>? anchor = null, Func<int, int, bool>? pairFilter = null)
+            Func<int, bool>? anchor = null, Func<int, int, bool>? pairFilter = null, bool[]? changing = null)
         {
             anchor ??= i => pieces[i].Level > 0;
             bool[] anchors = Enumerable.Range(0, pieces.Count).Select(anchor).ToArray();
             var samples = new (double X, double Z, double T)[pieces.Count][];
             var grid = new Dictionary<(int, int), List<(int Piece, int Sample)>>();
             var halfWidths = pieces.Select(s => width(s) / 2).ToArray();
+            double widestHalf = halfWidths.Length == 0 ? 0d : halfWidths.Max();
             var deckCells = new HashSet<(int, int)>();
-            foreach (RoadSubmission deck in pieces.Where((s, i) => anchors[i]))
+            // In a move trial only pairs containing a changed road need checking.
+            // Keep the original sample order even when the changed road comes second.
+            foreach (RoadSubmission deck in pieces.Where((s, i) => changing?[i] ?? anchors[i]))
             {
                 var (minX, maxX, minZ, maxZ) = Bounds(deck);
                 for (int x = minX - 1; x <= maxX + 1; x++)
@@ -78,7 +81,8 @@ namespace WorldEngine.Core.Import
             for (int i = 0; i < pieces.Count; i++)
             {
                 RoadSubmission s = pieces[i];
-                if (!anchors[i] && (s.Level < 0 || !NearDeck(s))) continue;
+                if (!anchors[i] && s.Level < 0) continue;
+                if (!(changing?[i] ?? anchors[i]) && !NearDeck(s)) continue;
                 int n = Math.Max(2, (int)Math.Ceiling(RoadsFinish.LengthOf(s) / SampleMetres));
                 samples[i] = new (double, double, double)[n + 1];
                 for (int k = 0; k <= n; k++)
@@ -96,7 +100,9 @@ namespace WorldEngine.Core.Import
             for (int i = 0; i < pieces.Count; i++)
             {
                 RoadSubmission a = pieces[i];
-                if (!anchors[i]) continue;
+                if (!anchors[i] || samples[i] == null) continue;
+                // An earlier anchor has already checked this pair in the opposite direction.
+                if (focus.HasValue && i > focus.Value && anchors[focus.Value]) continue;
                 int anchorId = i + 1;
                 double half = halfWidths[i];
                 var best = new Dictionary<int, (double D, int K)>();
@@ -104,14 +110,20 @@ namespace WorldEngine.Core.Import
                 {
                     best.Clear();
                     int cellX = Cell(x), cellZ = Cell(z);
-                    for (int dx = -1; dx <= 1; dx++)
-                        for (int dz = -1; dz <= 1; dz++)
+                    // Skip neighbouring cells even the widest other road cannot reach.
+                    // Keep the original traversal order and the individual distance test.
+                    double radius = half + widestHalf + 1e-6;
+                    int lastX = Math.Min(cellX + 1, Cell(x + radius)), lastZ = Math.Min(cellZ + 1, Cell(z + radius));
+                    int firstZ = Math.Max(cellZ - 1, Cell(z - radius));
+                    for (int cx = Math.Max(cellX - 1, Cell(x - radius)); cx <= lastX; cx++)
+                        for (int cz = firstZ; cz <= lastZ; cz++)
                         {
-                            if (!grid.TryGetValue((cellX + dx, cellZ + dz), out var list)) continue;
+                            if (!grid.TryGetValue((cx, cz), out var list)) continue;
                             foreach ((int j, int k) in list)
                             {
                                 if (j == i || focus.HasValue && i != focus.Value && j != focus.Value) continue;
                                 if (anchors[j] && j < i) continue;
+                                if (changing != null && !changing[i] && !changing[j]) continue;
                                 var q = samples[j][k];
                                 double d2 = (x - q.X) * (x - q.X) + (z - q.Z) * (z - q.Z), reach = half + halfWidths[j];
                                 if (d2 > reach * reach) continue;

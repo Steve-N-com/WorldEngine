@@ -67,17 +67,34 @@ namespace WorldEngine.Core.Import
             }
         }
 
-        internal static Result Apply(RoadsPlan plan, RoadCatalogue? catalogue, Func<double, double, double>? ground = null, WaterPlan? water = null)
+        internal static Result Apply(RoadsPlan plan, RoadCatalogue? catalogue, Func<double, double, double>? ground = null, WaterPlan? water = null,
+            List<ReportEntry>? report = null)
         {
             var result = new Result();
             IReadOnlyList<RoadSubmission> pieces = plan.Submissions;
-            if (pieces.Count == 0 || catalogue == null) return result;
+            if (pieces.Count == 0 || catalogue == null || (CapMetres <= 0 && SnapMetres <= 0)) return result;
             var types = new Dictionary<string, double>(StringComparer.Ordinal);
             foreach (RoadType t in catalogue.Types) types[t.PrefabId] = t.WidthMeters;
             var width = new double[pieces.Count];
             for (int i = 0; i < width.Length; i++) width[i] = types.TryGetValue(pieces[i].PrefabId, out double w) && w > 0 ? w : 8d;
-            if (CapMetres > 0) Part(plan, pieces, width, types, result, catalogue, ground ?? ((x, z) => 0d), water);
-            if (SnapMetres > 0) JoinDeadEnds(pieces, width, result, catalogue.Types.GroupBy(t => t.PrefabId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal), ground);
+            var crossings = new GroundCrossings.Grid();
+            foreach (RoadSubmission piece in pieces) crossings.Add(piece);
+            if (CapMetres > 0) Part(plan, pieces, width, types, result, catalogue, ground ?? ((x, z) => 0d), water, crossings);
+            var roadTypes = catalogue.Types.GroupBy(t => t.PrefabId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            if (SnapMetres > 0) JoinDeadEnds(pieces, width, result, roadTypes, ground, crossings);
+            var source = plan.SourceDataset;
+            var map = plan.SourceContext;
+            if (source != null && map != null)
+            {
+                var ways = new Lazy<ILookup<string, Transport.TransportWay>>(() => source.Ways.ToLookup(RoadsLayer.SourceId, StringComparer.Ordinal));
+                GroundCrossingRepair.Apply(plan, roadTypes, crossings, Mapped, ground, water, report);
+
+                RoadPoint[] Mapped(RoadSubmission s) => ways.Value[s.SourceId].FirstOrDefault()?.OrderedNodeIds.Select(id =>
+                {
+                    var point = map.RealToCS2(source.GetNode(id).Coordinate);
+                    return new RoadPoint(point.X, point.Z);
+                }).ToArray() ?? Array.Empty<RoadPoint>();
+            }
             return result;
         }
 
@@ -112,8 +129,12 @@ namespace WorldEngine.Core.Import
         private static double Height(RoadSubmission s, double t) =>
             s.Level == 0 ? 0d : s.StartElevationMetres + (s.EndElevationMetres - s.StartElevationMetres) * t;
 
+        internal static bool WithinBudget(double x, double z, double dx, double dz) =>
+            (x + dx) * (x + dx) + (z + dz) * (z + dz)
+                <= Math.Max(StreetScores.MaximumEndMove * StreetScores.MaximumEndMove, x * x + z * z);
+
         private static void Part(RoadsPlan plan, IReadOnlyList<RoadSubmission> pieces, double[] width, Dictionary<string, double> types, Result result,
-            RoadCatalogue catalogue, Func<double, double, double> ground, WaterPlan? water)
+            RoadCatalogue catalogue, Func<double, double, double> ground, WaterPlan? water, GroundCrossings.Grid crossings)
         {
             int n = pieces.Count;
             var shift = new Dictionary<string, (double X, double Z)>(StringComparer.Ordinal);
@@ -124,6 +145,9 @@ namespace WorldEngine.Core.Import
             }
 
             // Every piece whose middle lies on the surface of another piece alongside it: the pair, by how much, which way to part.
+            // Within a round the shifts are fixed. Look up endpoints and normalise
+            // directions once per piece, rather than once for each nearby pair.
+            var lines = new ((double X, double Z) Start, double Length, double X, double Z)[n];
             List<(int I, int J, double Deficit, double AwayX, double AwayZ)> Overlaps()
             {
                 var found = new List<(int, int, double, double, double)>();
@@ -132,6 +156,9 @@ namespace WorldEngine.Core.Import
                 for (int i = 0; i < n; i++)
                 {
                     var a = P(pieces[i], true); var b = P(pieces[i], false);
+                    double x = b.X - a.X, z = b.Z - a.Z;
+                    double length = Math.Sqrt(x * x + z * z);
+                    lines[i] = length < 1d ? default : (a, length, x / length, z / length);
                     mid[i] = ((a.X + b.X) / 2d, (a.Z + b.Z) / 2d);
                     var key = ((long)Math.Floor(mid[i].X / CellMetres), (long)Math.Floor(mid[i].Z / CellMetres));
                     if (!cells.TryGetValue(key, out var list)) cells.Add(key, list = new List<int>());
@@ -140,10 +167,8 @@ namespace WorldEngine.Core.Import
                 for (int i = 0; i < n; i++)
                 {
                     RoadSubmission s = pieces[i];
-                    var a = P(s, true); var b = P(s, false);
-                    double length = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Z - a.Z) * (b.Z - a.Z));
-                    if (length < 1d) continue;
-                    double dirX = (b.X - a.X) / length, dirZ = (b.Z - a.Z) / length;
+                    if (lines[i].Length < 1d) continue;
+                    double dirX = lines[i].X, dirZ = lines[i].Z;
                     var cell = ((long)Math.Floor(mid[i].X / CellMetres), (long)Math.Floor(mid[i].Z / CellMetres));
                     for (long dx = -1; dx <= 1; dx++)
                         for (long dz = -1; dz <= 1; dz++)
@@ -154,10 +179,8 @@ namespace WorldEngine.Core.Import
                                 if (j == i) continue;
                                 RoadSubmission o = pieces[j];
                                 if (o.StartEndpoint == s.StartEndpoint || o.StartEndpoint == s.EndEndpoint || o.EndEndpoint == s.StartEndpoint || o.EndEndpoint == s.EndEndpoint) continue;
-                                var oa = P(o, true); var ob = P(o, false);
-                                double ol = Math.Sqrt((ob.X - oa.X) * (ob.X - oa.X) + (ob.Z - oa.Z) * (ob.Z - oa.Z));
+                                var (oa, ol, odX, odZ) = lines[j];
                                 if (ol < 1d) continue;
-                                double odX = (ob.X - oa.X) / ol, odZ = (ob.Z - oa.Z) / ol;
                                 if (Math.Abs(dirX * odX + dirZ * odZ) < 0.906d) continue;
                                 double t = ((mid[i].X - oa.X) * odX + (mid[i].Z - oa.Z) * odZ) / ol;
                                 if (t <= 0.02d || t >= 0.98d) continue;
@@ -226,16 +249,44 @@ namespace WorldEngine.Core.Import
                 if (round < Rounds - 1) Even();
             }
 
+            // Spreading is not a junction merge. Count the distance already spent at the
+            // mapped node, including on a divided street. Never push a long merge farther.
+            // Remove the shared shift before clash checks so every incident arm agrees.
+            if (plan.SourceGraph != null && plan.SourceContext != null)
+            {
+                var mapped = plan.SourceGraph.Nodes.ToDictionary(node => node.StableId, node => node.Coordinate, StringComparer.Ordinal);
+                foreach (var piece in pieces)
+                {
+                    CheckMove(piece.StartEndpoint, piece.Start);
+                    CheckMove(piece.EndEndpoint, piece.End);
+                }
+
+                void CheckMove(string key, RoadPoint at)
+                {
+                    if (!shift.TryGetValue(key, out var delta)) return;
+                    string id = key.StartsWith("divided:", StringComparison.Ordinal) ? key.Substring("divided:".Length) : key;
+                    if (!mapped.TryGetValue(id, out var coordinate)) return;
+                    var point = plan.SourceContext.LocalToCS2(coordinate);
+                    if (!WithinBudget(at.X - point.X, at.Z - point.Z, delta.X, delta.Z))
+                        shift.Remove(key);
+                }
+            }
+
             // The plan takes the moves: every piece at an end moves with it, its handle on that side too. A move that
             // puts a road on another it did not touch before, without the height the game wants between them, is taken
             // back (in Honolulu a street pushed off one road landed on the motorway beside it): the planner's own
             // clearance model is asked before and after.
             var roadTypes = catalogue.Types.GroupBy(t => t.PrefabId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            // Only pairs involving a proposed move can gain a clash. Retain the original
+            // candidate set while rolling back moves, including both ends of every changed piece.
+            bool[] moving = pieces.Select(p => shift.ContainsKey(p.StartEndpoint) || shift.ContainsKey(p.EndEndpoint)).ToArray();
+            int[] candidates = Enumerable.Range(0, n).Where(i => moving[i]).ToArray();
             // Every pair of outlines that overlap: whether the game's height between them is missing, and the height there is.
             Dictionary<(int, int), (bool Clash, double Gap)> Clashes()
             {
                 var found = new Dictionary<(int, int), (bool, double)>();
-                foreach (Clearance.Overlap o in Clearance.Overlaps(pieces, p => types.TryGetValue(p.PrefabId, out double w) && w > 0 ? w : 8d, ground, anchor: i => true))
+                foreach (Clearance.Overlap o in Clearance.Overlaps(pieces, p => types.TryGetValue(p.PrefabId, out double w) && w > 0 ? w : 8d, ground,
+                    anchor: i => true, changing: moving))
                 {
                     var m = Clearance.Measure(o, (i, t, here) => pieces[i].Level == 0 ? here : pieces[i].HeightAt(t), pieces, roadTypes,
                         i => Clearance.Elevated(pieces[i], ground), actualUpperRange: true);
@@ -248,9 +299,10 @@ namespace WorldEngine.Core.Import
             var planned = pieces.Select(p => (p.Start, p.Control1, p.Control2, p.End, Fitted: p.FittedLengthMetres)).ToArray();
             void Take()
             {
-                for (int i = 0; i < n; i++)
+                foreach (int i in candidates)
                 {
                     RoadSubmission p = pieces[i];
+                    crossings.Remove(p);
                     shift.TryGetValue(p.StartEndpoint, out var a);
                     shift.TryGetValue(p.EndEndpoint, out var b);
                     p.Start = new RoadPoint(planned[i].Start.X + a.X, planned[i].Start.Z + a.Z);
@@ -258,10 +310,16 @@ namespace WorldEngine.Core.Import
                     p.Control2 = new RoadPoint(planned[i].Control2.X + b.X, planned[i].Control2.Z + b.Z);
                     p.End = new RoadPoint(planned[i].End.X + b.X, planned[i].End.Z + b.Z);
                     p.FittedLengthMetres = shift.ContainsKey(p.StartEndpoint) || shift.ContainsKey(p.EndEndpoint) ? double.NaN : planned[i].Fitted;
+                    crossings.Add(p);
                 }
             }
             if (shift.Count > 0)
             {
+                // Already overlapping outlines (or two arms of a junction) can still gain a
+                // new centre-line crossing. Compare piece identities, even on the same street.
+                var crossed = new HashSet<(int, RoadSubmission)>();
+                foreach (int i in candidates)
+                    foreach (var hit in crossings.Hits(pieces[i])) crossed.Add((i, hit.Other));
                 Dictionary<(int, int), (bool Clash, double Gap)> before = Clashes();
                 var meets = pieces.SelectMany(p => new[] { p.StartEndpoint, p.EndEndpoint }).GroupBy(e => e, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
                 double[] least = pieces.Select(p => Minimum(p, roadTypes, meets[p.StartEndpoint] > 1 || meets[p.EndEndpoint] > 1)).ToArray();
@@ -288,6 +346,10 @@ namespace WorldEngine.Core.Import
                     // as the height between the two does not shrink while under CrossingRoomMetres: moved 8 m along a sloping deck,
                     // four San Francisco bridges had come out up to 0.7 m short of the clearance planned for them.
                     var fresh = new HashSet<(int, int)>();
+                    foreach (int i in candidates)
+                        if ((shift.ContainsKey(pieces[i].StartEndpoint) || shift.ContainsKey(pieces[i].EndEndpoint))
+                            && crossings.Hits(pieces[i]).Any(hit => !crossed.Contains((i, hit.Other))))
+                            fresh.Add((i, i));
                     foreach (var now in Clashes())
                     {
                         bool known = before.TryGetValue(now.Key, out var was);
@@ -313,7 +375,13 @@ namespace WorldEngine.Core.Import
                 }
                 Take();
                 for (int i = 0; i < n; i++)
-                    if (shift.ContainsKey(pieces[i].StartEndpoint) || shift.ContainsKey(pieces[i].EndEndpoint)) Recut(pieces[i], i, ground);
+                    if (shift.ContainsKey(pieces[i].StartEndpoint) || shift.ContainsKey(pieces[i].EndEndpoint))
+                    {
+                        var original = pieces[i].CopyGeometry();
+                        (original.Start, original.Control1, original.Control2, original.End, original.FittedLengthMetres) = planned[i];
+                        plan.BeforeSpread[pieces[i]] = original;
+                        Recut(pieces[i], i, ground);
+                    }
             }
             result.EndsMoved = shift.Count;
             result.FurthestMetres = shift.Count == 0 ? 0d : shift.Values.Max(v => Math.Sqrt(v.X * v.X + v.Z * v.Z));
@@ -340,7 +408,7 @@ namespace WorldEngine.Core.Import
         }
 
         // A piece whose geometry changed: the parts it is retried in are cut again from the new geometry (as DeckClearance does).
-        private static void Recut(RoadSubmission s, int index, Func<double, double, double>? ground)
+        internal static void Recut(RoadSubmission s, int index, Func<double, double, double>? ground)
         {
             if (s.RetryParts.Count == 0) return;
             double minimum = s.RetryParts[0].MinimumLengthMetres;
@@ -353,7 +421,7 @@ namespace WorldEngine.Core.Import
         /// one carriageway stopping beside the end of the divided road it should run into: the dead end
         /// becomes that end. Its road keeps its direction and a length the game takes.
         /// </summary>
-        private static void JoinDeadEnds(IReadOnlyList<RoadSubmission> pieces, double[] width, Result result, IReadOnlyDictionary<string, RoadType> types, Func<double, double, double>? ground)
+        private static void JoinDeadEnds(IReadOnlyList<RoadSubmission> pieces, double[] width, Result result, IReadOnlyDictionary<string, RoadType> types, Func<double, double, double>? ground, GroundCrossings.Grid crossings)
         {
             var arms = new Dictionary<string, List<int>>(StringComparer.Ordinal);
             var at = new Dictionary<string, RoadPoint>(StringComparer.Ordinal);
@@ -423,6 +491,8 @@ namespace WorldEngine.Core.Import
                 RoadSubmission joined = pieces[arms[best][0]];
                 double there0 = joined.StartEndpoint == best ? joined.StartHeightMetres : joined.EndHeightMetres;
                 double bendBefore = Math.Min(Radius(s), HalfWidth(s, types));
+                var crossed = new HashSet<RoadSubmission>(crossings.Hits(s).Select(hit => hit.Other));
+                crossings.Remove(s);
                 if (isStart)
                 {
                     s.StartEndpoint = best; s.Start = to; s.StartHeightMetres = there0;
@@ -434,12 +504,15 @@ namespace WorldEngine.Core.Import
                     s.Control2 = new RoadPoint(s.Control2.X + moveX, s.Control2.Z + moveZ);
                 }
                 s.FittedLengthMetres = double.NaN;
-                if (RoadsFinish.LengthOf(s) < Minimum(s, types, true) || Radius(s) < bendBefore - 1e-6)
+                if (RoadsFinish.LengthOf(s) < Minimum(s, types, true) || Radius(s) < bendBefore - 1e-6
+                    || crossings.Hits(s).Any(hit => !crossed.Contains(hit.Other)))
                 {
                     s.StartEndpoint = was.StartId; s.EndEndpoint = was.EndId; s.Start = was.Start; s.Control1 = was.C1; s.Control2 = was.C2; s.End = was.End;
                     s.FittedLengthMetres = was.Fitted; s.StartHeightMetres = heights.StartHeight; s.EndHeightMetres = heights.EndHeight;
+                    crossings.Add(s);
                     continue;
                 }
+                crossings.Add(s);
                 Recut(s, end.Value[0], ground);
                 targets.Add(best);
                 gone.Add(end.Key);

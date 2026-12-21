@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -180,8 +181,11 @@ namespace WorldEngine.Mod.Import
                 Cs2HorizontalCoordinate at = GoToTargets.ToMap(request, latitude, longitude);
                 float half = PlayableWidth() / 2f;
                 bool outside = half > 0 && (Math.Abs(at.X) > half || Math.Abs(at.Z) > half);
-                float ground = CameraGoTo.LookAt(World, (float)at.X, (float)at.Z);
-                string text = PanelTexts.GoneTo(found, PanelTexts.CameraAt(latitude, longitude, at.X, at.Z, ground, CameraGoTo.Tilt, CameraGoTo.Distance, outside, _diagnosticTables));
+                bool overhead = OverheadView();
+                float tilt = overhead ? 90f : CameraGoTo.Tilt;
+                float distance = overhead ? 600f : CameraGoTo.Distance;
+                float ground = CameraGoTo.LookAt(World, (float)at.X, (float)at.Z, tilt, distance);
+                string text = PanelTexts.GoneTo(found, PanelTexts.CameraAt(latitude, longitude, at.X, at.Z, ground, tilt, distance, outside, overhead || _diagnosticTables));
                 _panel.GoToStatus = text;
                 ImportLog.Write("go to: " + text + (request == _goToRequest ? " (last Import's map)" : " (centre from the panel; no Import yet)"));
             }
@@ -190,6 +194,15 @@ namespace WorldEngine.Mod.Import
                 Mod.Log.Error("WorldEngine go to failed: " + ex);
                 _panel.GoToStatus = PanelTexts.GoToFailed(ex.Message);
             }
+        }
+
+        // Read on Go to, so both park views can be taken on the same finished map.
+        private static bool OverheadView()
+        {
+            string path = Path.Combine(UnityEngine.Application.persistentDataPath, "WorldEngine", ImportExperiments.FileName);
+            try { return File.Exists(path) && File.ReadLines(path).Any(line => line.Trim() == "camera=overhead"); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         private static bool TryNumber(string text, out double value) =>

@@ -9,11 +9,13 @@ namespace WorldEngine.Core.Import
         public const string Note = "to ease a ground junction fold";
 
         private static readonly double[] Turns = { 10, 20, 35 };
+        private static readonly double[] RampAngles = { 15, 20, 25, 30, 35 };
         private const double CourseToleranceMetres = 2;
 
         public static IReadOnlyList<RoadSubmission> Run(IReadOnlyList<RoadSubmission> pieces, Func<RoadSubmission, GameShape.Net> nets,
             Func<RoadSubmission, bool> movable, Func<RoadSubmission, double> minimum, Func<RoadSubmission, IReadOnlyList<string>> narrower,
-            Func<double, double, double>? ground, WaterPlan? water, Dictionary<string, string> notes)
+            Func<double, double, double>? ground, WaterPlan? water, Dictionary<string, string> notes,
+            Func<RoadSubmission, int>? highwayRank = null, Func<RoadSubmission, RoadPoint[]>? rampCourse = null)
         {
             var folds = GameShape.Predict(pieces, nets, null, ground).Where(f => f.Piece.Level == 0).ToArray();
             if (folds.Length == 0) return pieces;
@@ -44,13 +46,14 @@ namespace WorldEngine.Core.Import
                         RoadPoint at = arm.StartEndpoint == node ? arm.Start : arm.End;
                         var before = new HashSet<RoadSubmission>(FoldRepair.FoldsOn(Ends(arm), atNode, nets, ground).Select(f => f.Piece));
                         if (before.Count == 0) continue;
-                        foreach (var (candidate, measure, reshaped) in Candidates(arm, node, arms, narrower(arm), nets))
+                        foreach (var (candidate, measure, reshaped, rampTurn) in Candidates(arm, node, arms, narrower(arm), nets, RampTurns))
                         {
                             if (RoadsFinish.LengthOf(candidate) < minimum(candidate) || Radius(candidate) < nets(candidate).Width / 2) continue;
                             int index = indexes[arm];
                             var after = FoldRepair.FoldsOn(Ends(arm), atNode, nets, ground,
                                 new List<RoadSubmission> { arm }, new List<RoadSubmission> { candidate });
                             if (after.Count >= before.Count || after.Any(f => !before.Contains(f.Piece == candidate ? arm : f.Piece))) continue;
+                            if (rampTurn && after.Any(f => f.Node == node || f.Piece == candidate)) continue;
                             if (AddsPreviewFold(arm, candidate)) continue;
                             if (reshaped)
                             {
@@ -72,6 +75,20 @@ namespace WorldEngine.Core.Import
                     }
                 }
             return changed.Count == 0 ? pieces : work;
+
+            // On a one-way freeway split or merge, ease only the ramp along its mapped side.
+            // Try the smallest angle first and keep both junctions and the remote tangent fixed.
+            IEnumerable<RoadAlternative> RampTurns(RoadSubmission arm, string node)
+            {
+                var arms = atNode[node];
+                if (arms.Count != 3 || highwayRank == null || rampCourse == null || highwayRank(arm) != 1
+                    || arms.Count(p => highwayRank(p) == 0) != 2
+                    || arms.Count(p => highwayRank(p) == 0 && p.StartEndpoint == node) != 1)
+                    return Array.Empty<RoadAlternative>();
+                var nearby = Ends(arm).SelectMany(id => atNode[id]).Distinct().ToArray();
+                return PreviewShapeRepair.ShallowTurns(arm, arm.StartEndpoint == node, nearby, p => nets(p).Width,
+                    highwayRank, rampCourse(arm), RampAngles, p => Radius(p) >= 25);
+            }
 
             bool AddsPreviewFold(RoadSubmission arm, RoadSubmission candidate)
             {
@@ -96,17 +113,20 @@ namespace WorldEngine.Core.Import
             }
         }
 
-        private static IEnumerable<(RoadSubmission Piece, string Measure, bool Reshaped)> Candidates(RoadSubmission piece, string node,
-            List<RoadSubmission> arms, IReadOnlyList<string> narrower, Func<RoadSubmission, GameShape.Net> nets)
+        private static IEnumerable<(RoadSubmission Piece, string Measure, bool Reshaped, bool RampTurn)> Candidates(RoadSubmission piece, string node,
+            List<RoadSubmission> arms, IReadOnlyList<string> narrower, Func<RoadSubmission, GameShape.Net> nets,
+            Func<RoadSubmission, string, IEnumerable<RoadAlternative>> rampTurns)
         {
             double width = nets(piece).Width;
             foreach (var (road, measure, _) in EaseHandles(piece, node, arms, width))
-                yield return (road, measure, true);
+                yield return (road, measure, true, false);
+            foreach (var turn in rampTurns(piece, node))
+                yield return (turn.Course, turn.Change, true, true);
             foreach (string prefab in narrower)
             {
                 RoadSubmission road = ShapeRepair.Reshaped(piece, piece.Control1, piece.Control2);
                 road.PrefabId = prefab;
-                yield return (road, FormattableString.Invariant($"uses {prefab} ({nets(road).Width:0.#} m wide) instead of {piece.PrefabId} ({width:0.#} m wide)"), false);
+                yield return (road, FormattableString.Invariant($"uses {prefab} ({nets(road).Width:0.#} m wide) instead of {piece.PrefabId} ({width:0.#} m wide)"), false, false);
             }
         }
 

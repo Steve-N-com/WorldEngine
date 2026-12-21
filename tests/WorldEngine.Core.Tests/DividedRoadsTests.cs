@@ -17,7 +17,9 @@ namespace WorldEngine.Core.Tests
         public static async Task<int> Run()
         {
             int checks = 0;
+            checks += await AThirdBranchInsideTheMedianStaysSeparate();
             checks += await ADividedAvenueBecomesOneRoadWithItsJunctions();
+            checks += await AClassChangeDoesNotPinchOneBlock();
             checks += await AMotorwayWithAWideMedianStaysTwoRoads();
             checks += await ABridgeLeavingOneCarriagewayKeepsItsEnd();
             checks += await ARampEndingOnOneCarriagewayIsNotJoinedToTheOther(partAtRamp: true);
@@ -29,6 +31,39 @@ namespace WorldEngine.Core.Tests
 
         private static (string, string)[] OneWay(string highway, string name) =>
             new[] { ("highway", highway), ("oneway", "yes"), ("name", name) };
+
+        private static async Task<int> AThirdBranchInsideTheMedianStaysSeparate()
+        {
+            var avenue = OneWay("primary", "Avenue");
+            var osm = new SyntheticOsm()
+                .Node(1, -400, -8).Node(2, -200, -8).Node(3, 0, -8).Node(4, 200, -8).Node(5, 400, -8)
+                .Node(6, 400, 8).Node(7, -400, 8).Node(8, -60, 2).Node(9, 75, 2).Node(10, 0, -200)
+                .Way(10, avenue, 1, 2, 3, 4, 5).Way(11, avenue, 6, 7)
+                .Way(12, OneWay("tertiary", "Avenue"), 2, 8, 9, 4)
+                .Way(13, "tertiary", 3, 10);
+            (RoadsPlan? plan, LayerReport report) = await osm.PlanAsync();
+            Check(plan!.Submissions.Where(s => s.Name == "Avenue").Select(s => s.SourceId).Distinct().Count() == 3,
+                "a fork inside the median is not merged across its own side street: " + Describe(report));
+            return 1;
+        }
+
+        private static async Task<int> AClassChangeDoesNotPinchOneBlock()
+        {
+            // Both one-ways continue past the short middle block, but a class change
+            // breaks the chains there. The outer stretches have a much wider median.
+            var main = OneWay("primary", "Avenue");
+            var middle = OneWay("tertiary", "Avenue");
+            var osm = new SyntheticOsm()
+                .Node(1, -400, -30).Node(2, -70, -9).Node(3, 70, -9).Node(4, 400, -30)
+                .Node(5, 400, 30).Node(6, 70, 9).Node(7, -70, 9).Node(8, -400, 30)
+                .Way(10, main, 1, 2).Way(11, middle, 2, 3).Way(12, main, 3, 4)
+                .Way(13, main, 5, 6).Way(14, middle, 6, 7).Way(15, main, 7, 8);
+            var (plan, report) = await osm.PlanAsync();
+            var avenue = plan!.Submissions.Where(s => s.Name == "Avenue").ToArray();
+            Check(avenue.Select(s => s.SourceId).Distinct().Count() == 6 && avenue.All(s => s.Start.Z * s.End.Z > 0),
+                "both sides stay on their own side through the middle block: " + Describe(report));
+            return 1;
+        }
 
         private static async Task<int> ADividedAvenueBecomesOneRoadWithItsJunctions()
         {

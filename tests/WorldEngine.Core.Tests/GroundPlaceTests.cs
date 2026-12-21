@@ -437,11 +437,11 @@ namespace WorldEngine.Core.Tests
                     // A cell whose class has no paint and whose neighbours share it holds none (edges of others may soften into it).
                     GroundClass kind = ground.ClassAt(r, c);
                     int reach = GroundPaintTable.PaintReachCells;
-                    if (GroundPaintTable.For(kind) != null || r < reach || c < reach || r >= ground.Resolution - reach || c >= ground.Resolution - reach) continue;
+                    if (GroundPaintTable.For(kind, ground.TerrainSet) != null || r < reach || c < reach || r >= ground.Resolution - reach || c >= ground.Resolution - reach) continue;
                     bool inside = true;
                     for (int dr = -reach; dr <= reach && inside; dr++)
                         for (int dc = -reach; dc <= reach && inside; dc++)
-                            inside = GroundPaintTable.For(ground.ClassAt(r + dr, c + dc)) == null;
+                            inside = GroundPaintTable.For(ground.ClassAt(r + dr, c + dc), ground.TerrainSet) == null;
                     if (inside && PaintAt(ground, x, z) > 0) unpaintedClassPainted++;
                 }
             Check(water != null, place.Name + " has a water plan");
@@ -450,7 +450,7 @@ namespace WorldEngine.Core.Tests
             LayerReport report = result.Report.Layers.Single(l => l.Layer == Layer.Ground);
             Console.WriteLine("  " + place.Name + " ground report: " + string.Join("; ", report.Entries.Where(e => e.Feature.StartsWith("Ground: ") && e.Reason.Contains(" km²")).Select(e => e.Feature.Substring(8) + " " + e.Reason.Split(new[] { " km" }, StringSplitOptions.None)[0] + " km2"))
                 + " | " + report.Notes.First(n => n.StartsWith("Splatmap")));
-            int painted = Enum.GetValues(typeof(GroundClass)).Cast<GroundClass>().Where(k => GroundPaintTable.For(k) != null).Sum(k => ground.CellCount(k));
+            int painted = Enum.GetValues(typeof(GroundClass)).Cast<GroundClass>().Where(k => GroundPaintTable.For(k, ground.TerrainSet) != null).Sum(k => ground.CellCount(k));
             int built = report.Entries.Where(e => e.Outcome == Outcome.Built).Sum(e => e.Count);
             Check(built == painted && report.Entries.Where(e => e.Outcome == Outcome.Built).All(e => e.Reason.Contains("km²") && e.Reason.Contains("slot")),
                 place.Name + ": the report lists each painted class with its cells, area and slot: " + built + " against " + painted + "; " + TreesPlaceTests.Reasons(result));
@@ -475,19 +475,22 @@ namespace WorldEngine.Core.Tests
 
         /// <summary>
         /// Yosemite, 2026-12-03: its valley lies in a continental climate (Köppen Dsb) and the temperate terrain textures
-        /// did not fit it; a high mountain place there gets the alpine set and says so. Davis and Mount Horeb keep theirs.
+        /// did not fit it. Innsbruck's fitted valley floor is lower but the relief still spans
+        /// over 1,500 metres. Both get Alpine. Davis and Mount Horeb keep Temperate.
         /// </summary>
         private static async Task<int> MountainPlacesGetTheAlpineSet()
         {
             int checks = 0;
-            foreach ((TestPlace place, bool alpine) in new[] { (TestPlaces.Yosemite, true), (TestPlaces.Davis, false), (TestPlaces.MountHoreb, false), (TestPlaces.Innsbruck, false) })
+            foreach ((TestPlace place, bool alpine) in new[] { (TestPlaces.Yosemite, true), (TestPlaces.Davis, false), (TestPlaces.MountHoreb, false), (TestPlaces.Innsbruck, true) })
             {
                 ImportResult? result = await Plan(place, Layer.Terrain, Layer.Water, Layer.Ground);
                 if (result == null) continue;
                 string[] notes = result.Report.Layers.Single(l => l.Layer == Layer.Ground).Notes.Where(n => n.StartsWith("Terrain textures", StringComparison.Ordinal)).ToArray();
                 Console.WriteLine("  " + place.Name + " terrain textures: " + (notes.Length == 0 ? "by climate" : notes[0]));
-                Check(notes.Any(n => n.Contains("the alpine set")) == alpine, place.Name + (alpine ? " gets the alpine set for its heights" : " keeps the set of its climate"));
-                checks++;
+                var expected = alpine ? TerrainSet.Alpine : TerrainSet.Temperate;
+                Check(result.Plan.Ground?.TerrainSet == expected, place.Name + " planned terrain should be " + expected);
+                Check(notes.Any(n => n.Contains("the alpine set")) == alpine, place.Name + " terrain report agrees with the plan");
+                checks += 2;
             }
             return checks;
         }

@@ -1046,9 +1046,21 @@ namespace WorldEngine.Core.Import
             // roads into cuts under bumps of the elevation model (ticket #75), for nothing above it.
             private bool Crosses(List<Item> run) => !_down || run.Any(i => i.SourceLevel > 0 && !i.Ramp && i.Crossings.Count > 0);
 
+            private const string LowerJunction = "re-planning it would lower the junction of streets";
+
             // A mapped motorway tunnel can also run out of approach length on terrain alone.
             // Try the same grades as for a crossing before leaving a gap in the motorway.
-            private bool CanRetrySteeper(List<Item> run, string reason) => CanSteepen(reason) && (Crosses(run)
+            private bool CanRetrySteeper(List<Item> run, string reason) =>
+                // A short mapped underpass can run out of approach at a surface junction.
+                // Retry the existing ramp grades before giving up. The junction stays fixed.
+                _down && _repairing && reason.Contains(LowerJunction) && _explicitTunnels != null
+                    && run.Count(i => !i.Ramp) == 1
+                    // At a merged portal the grade is shared by both carriageways.
+                    // A steeper retry there can force the other approach past its limit.
+                    && run.Any(i => !i.Ramp && _explicitTunnels.Contains(i.Road.SourceId) && i.Crossings.Count > 0
+                        && !i.Road.StartEndpoint.StartsWith("divided:", StringComparison.Ordinal)
+                        && !i.Road.EndEndpoint.StartsWith("divided:", StringComparison.Ordinal))
+                || CanSteepen(reason) && (Crosses(run)
                 || _explicitTunnels != null && reason.Contains("needs a ramp longer than")
                     && run.Where(i => !i.Ramp).All(i => i.BaseGrade == MotorwayGrade && _explicitTunnels.Contains(i.Road.SourceId)));
 
@@ -1756,7 +1768,7 @@ namespace WorldEngine.Core.Import
                 // 26 m down for a garage ramp's 12.5 m under an alley); the first plan is kept instead.
                 // (Bridges still may: SF's Central Freeway over I-80 was left 4 m below it otherwise.)
                 if (_down && _repairing && outside.Count(i => i.SourceLevel == 0 && i.Run < 0) >= 2)
-                    return climb + ", and re-planning it would lower the junction of streets where " + outside[0].Road.Feature + " meets it";
+                    return climb + ", and " + LowerJunction + " where " + outside[0].Road.Feature + " meets it";
                 foreach (Item g in outside)
                 {
                     if (g.StartId == g.EndId)

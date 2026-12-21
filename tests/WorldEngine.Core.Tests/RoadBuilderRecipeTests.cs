@@ -144,7 +144,7 @@ namespace WorldEngine.Core.Tests
             vanilla.WithRoadBuilderTypes(RoadBuilderRecipe.All.Concat(variants ? RoadBuilderRecipe.TramVariants : Array.Empty<RoadBuilderRecipe>())
                 .Select(r => Observed(r, true)));
 
-        private static RoadType Observed(RoadBuilderRecipe r, double? width = null, bool ground = true, bool elevated = false, bool tunnel = false) =>
+        internal static RoadType Observed(RoadBuilderRecipe r, double? width = null, bool ground = true, bool elevated = false, bool tunnel = false) =>
             new RoadType("RoadBuilderPrefab:" + r.Id, width ?? r.TargetWidthMeters, r.ForwardLanes, r.BackwardLanes, r.BackwardLanes == 0,
                 false, ground, false, 0, 0, r.BikeLanes, r.ParkingLanes, 0, new HeightRange(-0.4, 5), new HeightRange(-2, 5),
                 false, RoadUpgrades.None, 0.5, 0.2, isRoadBuilder: true, sidewalks: r.Sidewalks, hasMedian: r.HasMedian,

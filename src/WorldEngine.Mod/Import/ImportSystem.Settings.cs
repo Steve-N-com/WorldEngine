@@ -12,7 +12,7 @@ namespace WorldEngine.Mod.Import
 {
     /// <summary>
     /// The Advanced groups, the Developer switches, and the settings remembered between game sessions
-    /// (ticket #84): Road Detail and every Advanced option, in settings.txt in the Mod's data folder.
+    /// (ticket #84): Road Detail and shared Advanced options, in settings.txt in the Mod's data folder.
     /// Core decides the text (PanelSettings); this only reads and writes the file.
     /// </summary>
     public sealed partial class ImportSystem
@@ -38,6 +38,11 @@ namespace WorldEngine.Mod.Import
             // No payload: each trigger flips the switch; ignored while an Import runs.
             AddBinding(new TriggerBinding(group, "toggleRecheckBuiltRoads", () => { if (_step == Step.Idle) _recheckBuiltRoads = !_recheckBuiltRoads; }));
             AddBinding(new TriggerBinding(group, "toggleDiagnosticTables", () => { if (_step == Step.Idle) _diagnosticTables = !_diagnosticTables; }));
+            AddBinding(new TriggerBinding(group, "toggleLeftHandTraffic", () =>
+            {
+                if (_step == Step.Idle && _selected.Contains(WorldEngine.Core.Import.Layer.Roads) && !_panel.MapHasContent)
+                    _panel.LeftHandTraffic = !_panel.LeftHandTraffic;
+            }));
             AddBinding(new TriggerBinding(group, "toggleParkingLots", () => { if (_step == Step.Idle) _wantParkingLots = !_wantParkingLots; }));
             AddBinding(new TriggerBinding(group, "toggleMappedGroundPaint", () => { if (_step == Step.Idle) _panel.MappedGroundPaint = !_panel.MappedGroundPaint; }));
             AddBinding(new TriggerBinding(group, "toggleRealSeaFloor", () => { if (_step == Step.Idle) _panel.RealSeaFloor = !_panel.RealSeaFloor; }));

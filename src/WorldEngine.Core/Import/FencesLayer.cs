@@ -81,14 +81,22 @@ namespace WorldEngine.Core.Import
             new LicenseDescriptor("ODbL-1.0", LicenseClass.ShareAlike, "https://www.openstreetmap.org/copyright", "© OpenStreetMap contributors"),
             new Dictionary<string, string> { { "queryContract", Contract } });
 
-        public static async Task<RoadsPlan?> PlanAsync(ImportRequest request, MapCoordinateContext context, ISourceData source,
-            IProgress<string>? progress, WaterPlan? water, RoadsPlan? roads, PathsPlan? paths, RailPlan? rail,
-            List<ReportEntry> report, List<string> notes, CancellationToken token)
+        internal static readonly TimeSpan DownloadLimit = TimeSpan.FromMinutes(3);
+
+        internal sealed class Download
         {
-            progress?.Report("Downloading mapped fences, hedges and built-up blocks");
-            var nodes = new Dictionary<long, LocalCoordinate>();
-            var ways = new Dictionary<long, XElement>();
-            var relations = new Dictionary<long, XElement>();
+            internal readonly Dictionary<long, LocalCoordinate> Nodes = new Dictionary<long, LocalCoordinate>();
+            internal readonly Dictionary<long, XElement> Ways = new Dictionary<long, XElement>();
+            internal readonly Dictionary<long, XElement> Relations = new Dictionary<long, XElement>();
+        }
+
+        internal static async Task<Download?> FetchAsync(ImportRequest request, MapCoordinateContext context,
+            ISourceData source, List<string> notes, CancellationToken token)
+        {
+            var data = new Download();
+            var nodes = data.Nodes;
+            var ways = data.Ways;
+            var relations = data.Relations;
             Uri[] endpoints = OverpassEndpointPool.Resolve(OpenStreetMapTransportProvider.DefaultEndpoint, OpenStreetMapTransportProvider.DefaultEndpoint);
             Uri[] northAmericaEndpoints = endpoints.Take(1).Append(NorthAmericaMirror).Concat(endpoints.Skip(1)).ToArray();
             GeographicEnvelope envelope = context.ProviderQueryEnvelope;
@@ -96,7 +104,7 @@ namespace WorldEngine.Core.Import
             int received = 0;
             var budget = DownloadBudget.ForBusyServers(TimeSpan.FromSeconds(45), request.RoadRetryPause);
             using var downloadDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            downloadDeadline.CancelAfter(TimeSpan.FromMinutes(3));
+            downloadDeadline.CancelAfter(DownloadLimit);
             foreach ((double south, double west, double north, double east) in Tiles(envelope, across))
             {
                 token.ThrowIfCancellationRequested();
@@ -153,7 +161,16 @@ namespace WorldEngine.Core.Import
                 }
             }
 
-            if (received == 0) return null;
+            return received == 0 ? null : data;
+        }
+
+        internal static RoadsPlan? Plan(ImportRequest request, Download data, WaterPlan? water,
+            RoadsPlan? roads, PathsPlan? paths, RailPlan? rail, List<ReportEntry> report,
+            List<string> notes, CancellationToken token)
+        {
+            var nodes = data.Nodes;
+            var ways = data.Ways;
+            var relations = data.Relations;
 
             var blocks = new List<Block>();
             var unsure = new List<UnsureBlock>();

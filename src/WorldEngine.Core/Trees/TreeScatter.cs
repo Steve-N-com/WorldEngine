@@ -22,6 +22,22 @@ namespace WorldEngine.Core.Trees
         /// <summary>Share of park spots that get a tree: parks are mostly lawn with trees scattered on it.</summary>
         public const double ParkShare = 0.3;
 
+        /// <summary>Trees a hectare on park lawns: the share at the Medium spacing (16 m), so a finer spacing makes forests
+        /// denser without turning lawns into woods (the owner, Aldrich Park in Irvine at High, 2026-12-10).</summary>
+        public const double ParkTreesPerHectare = ParkShare * 10000d / (16d * 16d);
+
+        /// <summary>Trees a hectare in a park's groves (satellite tree cover inside a mapped park): large trees standing apart
+        /// over lawn, not forest.</summary>
+        public const double ParkGroveTreesPerHectare = 100d;
+
+        /// <summary>Share of park spots that get a tree at a spacing: <see cref="ParkShare"/>, or less where the spacing
+        /// would put more than <see cref="ParkTreesPerHectare"/> on the lawns.</summary>
+        public static double ParkShareAt(double spacing) => Math.Min(ParkShare, ParkTreesPerHectare * spacing * spacing / 10000d);
+
+        /// <summary>Share of the tree-cover trees inside a park that are kept at a spacing, for about
+        /// <see cref="ParkGroveTreesPerHectare"/> in its groves; 1 at the Medium and Low spacings.</summary>
+        public static double ParkGroveKeep(double spacing) => Math.Min(1d, ParkGroveTreesPerHectare * spacing * spacing / 10000d / TreeCoverShare);
+
         /// <summary>Share of orchard spots that get a tree.</summary>
         public const double OrchardShare = 0.85;
 
@@ -58,7 +74,7 @@ namespace WorldEngine.Core.Trees
                     TreeOrigin? origin = ground(x, z);
                     if (origin == null) continue;
                     uint h3 = Mix(h2 ^ 0xC2B2AE35u);
-                    if (Unit(h3) >= Share(origin.Value)) continue;
+                    if (Unit(h3) >= Share(origin.Value, spacing)) continue;
                     int blocked = -1;
                     for (int k = 0; k < keepClear.Count && blocked < 0; k++) if (keepClear[k].Contains(x, z)) blocked = k;
                     if (blocked >= 0)
@@ -139,8 +155,8 @@ namespace WorldEngine.Core.Trees
 
         private static double Unit(uint h) => h / 4294967296d;
 
-        private static double Share(TreeOrigin origin) =>
-            origin == TreeOrigin.Park ? ParkShare : origin == TreeOrigin.Orchard ? OrchardShare : TreeCoverShare;
+        private static double Share(TreeOrigin origin, double spacing) =>
+            origin == TreeOrigin.Park ? ParkShareAt(spacing) : origin == TreeOrigin.Orchard ? OrchardShare : TreeCoverShare;
 
         private sealed class Row
         {

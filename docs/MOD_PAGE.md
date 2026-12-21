@@ -1,6 +1,6 @@
 # Paradox Mods page text
 
-The text for the mod's page on Paradox Mods, version 0.9.0-beta.7. The short
+The text for the mod's page on Paradox Mods, version 0.9.0-beta.9. The short
 description is also `ShortDescription` in
 `src/WorldEngine.Mod/Properties/PublishConfiguration.xml`; its
 `LongDescription` holds the longer description with the known limits and how
@@ -23,6 +23,7 @@ What it generates:
 - Terrain from real elevation data, including national lidar where available in Japan and the Netherlands, and measured sea-floor depths where available.
 - Water for the sea, lakes and rivers.
 - Roads in their real layout: highways and ramps, streets, bridges, some tunnels, roundabouts, turning circles, traffic lights and signs.
+- Left-hand traffic in countries that drive on the left. Choose the same side in New Game.
 - Real street names on the roads.
 - Rail and tram tracks, pedestrian paths, and outside connections at the map edge.
 - Trees where the real forests, parks and street trees are, in species that fit the place's climate.

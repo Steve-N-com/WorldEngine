@@ -14,6 +14,7 @@ namespace WorldEngine.Core.Tests
     {
         public static async Task<int> Main(string[] args)
         {
+            if (args.Length >= 2 && (args[0] == "biomes" || args[0] == "record-biomes" || args[0] == "biome-imports")) return await BiomeSweep.Run(args);
             if (args.Length == 1 && (args[0] == "transit-stops" || args[0] == "transit")) { await TransitStopsTests.Run(); return 0; }
             if (args.Length == 2 && args[0] == "record")
                 return await TestPlaces.Record(args[1]);
@@ -550,6 +551,7 @@ namespace WorldEngine.Core.Tests
                 checks += RoadSpreadTests.Run();
                 checks += DoubledRoadsTests.Run();
                 checks += NewPlantsTests.Run();
+                checks += BiomeTests.Run();
                 checks += MappedTreesTests.Run();
                 checks += await FencesTests.Run();
                 checks += ParkingLotsTests.Run();

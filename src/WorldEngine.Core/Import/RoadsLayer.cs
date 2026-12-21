@@ -119,7 +119,7 @@ namespace WorldEngine.Core.Import
                 }
                 token.ThrowIfCancellationRequested();
 
-                progress?.Report("Roads: choosing road types");
+                progress?.Report("Roads: choosing road types for " + graph.Edges.Count.ToString("N0", CultureInfo.InvariantCulture) + " pieces");
                 Dictionary<long, TransportWay> ways = selected.ToDictionary(w => w.OsmWayId);
                 var planned = new List<PlannedRoad>();
                 var byWay = graph.Edges.ToLookup(e => e.SourceWayId);
@@ -280,6 +280,13 @@ namespace WorldEngine.Core.Import
                 var interchangeLinks = new HashSet<string>(selected.Where(IsLink).Select(SourceId), StringComparer.Ordinal);
                 var widths = catalogue.Types.GroupBy(t => t.PrefabId, StringComparer.Ordinal)
                     .ToDictionary(g => g.Key, g => g.First().WidthMeters, StringComparer.Ordinal);
+                var rampWays = planned.Where(r => facts[SourceId(r.Way)].Highway && IsLink(r.Way)).ToDictionary(r => SourceId(r.Way), r => r.Way, StringComparer.Ordinal);
+                RoadPoint[] RampCourse(RoadSubmission s) => !rampWays.TryGetValue(s.SourceId, out var way) ? Array.Empty<RoadPoint>()
+                    : way.OrderedNodeIds.Select(id =>
+                    {
+                        var p = context.RealToCS2(mapped.GetNode(id).Coordinate);
+                        return new RoadPoint(p.X, p.Z);
+                    }).ToArray();
                 var forkSources = new Lazy<Dictionary<string, Cs2HorizontalCoordinate>>(() => graph.Nodes.ToDictionary(n => n.StableId,
                     n => context.LocalToCS2(n.Coordinate), StringComparer.Ordinal));
                 OutsideConnectionRule? connections = ConnectionRule(request, planned);
@@ -293,9 +300,14 @@ namespace WorldEngine.Core.Import
                 Task<(RoadsPlan Plan, List<ShortDeadEnds.Candidate> DeadEnds)>? probeCleanup = hasHighways
                     ? Task.Run(() => Clean(probe, probeReport, null), token) : null;
                 var separate = Clean(null, report, progress);
+                if (pass == 0 && separate.Plan.Submissions.Count > 0)
+                    request.PlanningRoadCount?.Invoke(separate.Plan.Submissions.Count);
                 if (pass == 0)
+                {
+                    if (!ground.IsCompleted) progress?.Report("Roads: waiting for water and terrain");
                     using (PlanTiming.Time(Feature, "waiting for the water and terrain"))
                         (water, terrain) = await ground.ConfigureAwait(false);
+                }
                 TerrainPlan? originalGround = hasHighways ? terrain?.CopyHeights() : null;
                 if (pass == 0 && (hasHighways || water != null && (water.HasSea || water.HasInlandWater)))
                     beforeRoads = originalGround ?? terrain?.CopyHeights();
@@ -489,6 +501,7 @@ namespace WorldEngine.Core.Import
                     channels = water != null && terrain != null ? new ChannelGiveWay() : null;
                     // Two roads on one line between the same two junctions become one, and a road the map joins to another
                     // but that was left ending on it is joined, before the plan is finished.
+                    branchProgress?.Report("Roads: checking for doubled roads" + passName);
                     using (PlanTiming.Time(Feature, "doubled roads" + passName))
                     {
                         var highwayOf = mapped.Ways.GroupBy(SourceId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Semantics.Highway, StringComparer.Ordinal);
@@ -497,6 +510,7 @@ namespace WorldEngine.Core.Import
                         doubledNote = doubled.Note() + (joins.Note().Length == 0 ? string.Empty : (doubled.Note().Length == 0 ? string.Empty : ". ") + joins.Note());
                     }
                     // A roundabout's ring and approach roads keep their pieces: the game's roundabout was fitted to them.
+                    branchProgress?.Report("Roads: checking junction shapes" + passName);
                     using (PlanTiming.Time(Feature, "finish" + passName))
                         built = RoadsFinish.Run(built, catalogue, water, report, heights, request.MapSizeMetres, connections: connections, turnSharpEnds: request.TurnSharpEnds, commonStems: request.CommonStems, crossings: crossings, giveWay: channels,
                             repairFolds: request.RepairFolds, choices: FoldChoices, progress: m => branchProgress?.Report(m),
@@ -505,7 +519,7 @@ namespace WorldEngine.Core.Import
                             highwayRamp: s => facts.TryGetValue(s.SourceId, out var f) && f.Highway && f.Link,
                             keepForStems: s => facts.TryGetValue(s.SourceId, out var f) && f.Highway
                                 && (viaWays.Contains(s.SourceId) || restrictedJunctions.Contains(s.StartEndpoint) || restrictedJunctions.Contains(s.EndEndpoint)),
-                            surfaceStreet: SurfaceStreets.IsBlock, causeways: causeways, forkWithinSource: (id, point) =>
+                            surfaceStreet: SurfaceStreets.IsBlock, causeways: causeways, rampCourse: RampCourse, forkWithinSource: (id, point) =>
                                 !forkSources.Value.TryGetValue(id, out var mappedNode)
                                 || StreetScores.Distance(point, new RoadPoint(mappedNode.X, mappedNode.Z)) <= StreetScores.MaximumEndMove);
                     using (PlanTiming.Time(Feature, "short dead ends" + passName))
@@ -605,11 +619,9 @@ namespace WorldEngine.Core.Import
                 plan.DoubledNote = doubledNote + (uncrossed == 0 ? string.Empty : (doubledNote.Length == 0 ? string.Empty : ". ")
                     + "Roads crossing beside a junction: " + uncrossed + " pairs of roads left one junction and crossed each other again (the two sides of a divided street whose ends were merged); each is aimed straight from the junction, so they fan out");
             }
-            using (PlanTiming.Time(Feature, "street scores"))
-            {
-                int overlaps = SurfaceStreets.NarrowStreetTypes(plan, catalogue, report, preserveApproach!);
-                plan.StreetScoreNote = StreetScores.Measure(plan, GroundCrossings.Report(plan.Submissions, report), overlaps);
-            }
+            int parallelOverlaps;
+            using (PlanTiming.Time(Feature, "narrowing streets"))
+                parallelOverlaps = SurfaceStreets.NarrowStreetTypes(plan, catalogue, report, preserveApproach!);
             if (giveWay != null)
                 using (PlanTiming.Time(Feature, "channels narrowed beside roads"))
                     giveWay.Apply(water!, terrain!);
@@ -658,6 +670,14 @@ namespace WorldEngine.Core.Import
                 }
             }
 
+            // Measure ground crossings on the streets we hand to the other layers.
+            // Spreading roads and joining dead ends can clear earlier crossings.
+            token.ThrowIfCancellationRequested();
+            progress?.Report("Roads: checking " + plan.Submissions.Count.ToString("N0", CultureInfo.InvariantCulture) + " pieces for overlaps");
+            using (PlanTiming.Time(Feature, "overlapping roads parted"))
+                plan.SpreadNote = RoadSpread.Apply(plan, catalogue, terrain == null ? (Func<double, double, double>?)null : terrain.HeightAt, water, report).Note();
+            using (PlanTiming.Time(Feature, "street scores"))
+                plan.StreetScoreNote = StreetScores.Measure(plan, GroundCrossings.Report(plan.Submissions, report), parallelOverlaps);
             Tunnels.ReportOmissions(plan, report);
             // Last, so the map-edge, sea and clearance approximations of roads from tiles carry the tiles note too.
             if (acquired.Source == RoadSource.MapTiles) RoadSources.MarkFromTiles(report, firstEntry);

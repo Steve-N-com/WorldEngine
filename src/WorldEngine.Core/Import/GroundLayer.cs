@@ -28,18 +28,12 @@ namespace WorldEngine.Core.Import
         /// <param name="edges">Planned roads, paths and railways: field boundaries.</param>
         public static async Task<GroundPlan?> PlanAsync(ImportRequest request, MapCoordinateContext context, ISourceData source,
             IProgress<string>? progress, List<ReportEntry> report, CancellationToken token, WaterPlan? water, List<string> notes,
-            TerrainPlan? terrain = null, IEnumerable<RoadSubmission>? edges = null, ClimatePlan? climate = null)
+            TerrainPlan? terrain = null, IEnumerable<RoadSubmission>? edges = null, Task<Biome>? biome = null)
         {
-            WorldCover? cover = null;
-            string coverFailure = string.Empty;
-            try
-            {
-                cover = await WorldCover.ReadAsync(context, source, progress, token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (!(ex is OperationCanceledException && token.IsCancellationRequested))
-            {
-                coverFailure = ex.Message;
-            }
+            var place = await (biome ?? Biome.ReadAsync(request, context, source, progress, null, token)).ConfigureAwait(false);
+            WorldCover? cover = place.Cover;
+            string coverFailure = place.Failure;
+            notes.Add(place.Evidence);
 
             VectorTileLandcover? landuse = null;
             string landuseFailure = string.Empty;
@@ -69,12 +63,8 @@ namespace WorldEngine.Core.Import
             if (cover == null && landuse == null) return null;
 
             progress?.Report("Ground: choosing the ground paint");
-            TreeClimate zone = request.ForceClimateZone is int forced
-                ? TreeClimate.For(forced, TreeClimate.RegionOf(context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees))
-                : TreeClimate.ForMap(context);
-            if (climate != null && !(request.ForceClimateZone is int))
-                zone = zone.WithRain(climate.Months.Select(m => m.TemperatureCelsius).ToList(), climate.Months.Select(m => m.PrecipitationMillimetres).ToList(), context.CenterWgs84.LatitudeDegrees, context.CenterWgs84.LongitudeDegrees);
-            bool dry = zone.Group == ClimateGroup.Arid || zone.Group == ClimateGroup.ColdSteppe || zone.Group == ClimateGroup.Mediterranean;
+            TreeClimate zone = place.Zone;
+            bool dry = zone.DryGround;
             // The game's terrain textures for the place's climate (its biomes, from game 1.7.0).
             TerrainSet set = TerrainSets.For(zone);
             {
@@ -116,6 +106,7 @@ namespace WorldEngine.Core.Import
                     int i = r * n + c;
                     GroundClass? mapped = landuse?.At(r, c);
                     GroundClass kind = mapped ?? GroundClass.None;
+                    if (kind == GroundClass.Lawn && set != TerrainSet.Arid) kind = GroundClass.None;
                     if (mapped == null && cover != null)
                     {
                         Wgs84Coordinate p = context.CS2ToReal(new Cs2HorizontalCoordinate(x, z));
@@ -225,7 +216,7 @@ namespace WorldEngine.Core.Import
             notes.Add("Splatmap: " + texels + " x " + texels + " texels of " + plan.TexelMetres.ToString("0.0#", CultureInfo.InvariantCulture)
                 + " m, written as planned per texel with soft edges; painted " + string.Join(", ", slots) + ".");
             notes.Add("Sources: " + (landuse != null ? "OpenStreetMap land use (" + landuse.Features.ToString("N0", CultureInfo.InvariantCulture) + " features)" : "no OpenStreetMap land use")
-                + (cover != null ? ", ESA WorldCover 2021 elsewhere" : ", no ESA WorldCover") + "; climate " + KoppenGeiger.Symbol(zone.Code) + (dry ? " (dry: grassland painted as dry grass)" : "")
+                + (cover != null ? ", ESA WorldCover 2021 elsewhere" : ", no ESA WorldCover") + "; climate " + KoppenGeiger.Symbol(zone.Code) + (set == TerrainSet.Arid ? " (dry grass base, green paint for mapped lawns and crops)" : dry ? " (dry: grassland painted as dry grass)" : "")
                 + "; cells of " + cell.ToString("0.#", CultureInfo.InvariantCulture) + " m. "
                 + fields.Count.ToString("N0", CultureInfo.InvariantCulture) + " fields cut along mapped field edges, " + edgeSources.ToString("N0", CultureInfo.InvariantCulture)
                 + " planned road, path and rail pieces, tree lines and water; " + Km2(plan.CellCount(GroundClass.Cropland) * cellKm2)
@@ -241,7 +232,8 @@ namespace WorldEngine.Core.Import
             notes.Add("Approximated: the four paint slots show only dry grass, forest floor, light dirt and sand (on the default map); they cannot show rock, gravel, snow, "
                 + "paving or real crop colours, so "
                 + (mappedGravel > 0 ? "steep slopes and the remaining bare ground are left to the game" : "bare rock and steep slopes are left to the game's own rock")
-                + " and green crops to its grass. Each field's look is not observed: "
+                + (set == TerrainSet.Arid ? " and green fields use the grass slot. " : " and green crops use the base grass. ")
+                + "Each field's look is not observed: "
                 + "it is picked by a stable hash in this climate's shares (" + Percent(shares[0]) + " ploughed, " + Percent(shares[1]) + " stubble, " + Percent(shares[2]) + " green"
                 + (dry ? ", dry summers" : ", wet summers") + "), with its own strength. Edges are blended over about "
                 + (2 * GroundPaintTable.SoftEdgeCells * cell).ToString("0", CultureInfo.InvariantCulture) + " m with a gentle wobble (sand and the water's edge stay sharp), forest floor needs tree cover all around (single trees paint nothing), "
@@ -389,6 +381,7 @@ namespace WorldEngine.Core.Import
                 case GroundClass.ForestFloor: return "forest floor";
                 case GroundClass.Wetland: return "wetland";
                 case GroundClass.Town: return "built-up land";
+                case GroundClass.Lawn: return "mapped lawns and grass";
                 default: return kind.ToString();
             }
         }

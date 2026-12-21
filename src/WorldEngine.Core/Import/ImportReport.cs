@@ -101,9 +101,11 @@ namespace WorldEngine.Core.Import
         }
 
         /// <summary>The report with one more whole-Layer fact, for example what the Mod read back from the game.</summary>
-        public ImportReport WithNote(Layer layer, string note)
+        public ImportReport WithNote(Layer layer, string note) => WithNotes(layer, new[] { note });
+
+        public ImportReport WithNotes(Layer layer, IEnumerable<string> notes)
         {
-            return new ImportReport(Layers.Select(l => l.Layer != layer ? l : new LayerReport(layer, l.Entries, l.Notes.Concat(new[] { note }))));
+            return new ImportReport(Layers.Select(l => l.Layer != layer ? l : new LayerReport(layer, l.Entries, l.Notes.Concat(notes))));
         }
 
         /// <summary>Replaces a planned feature's outcome with what the Mod read back.</summary>
@@ -142,7 +144,12 @@ namespace WorldEngine.Core.Import
                     .Append(layer.Approximated).Append(" approximated, ")
                     .Append(layer.Forced).Append(" forced, ")
                     .Append(layer.Skipped).Append(" skipped\n");
-                foreach (string note in layer.Notes) text.Append("  Note: ").Append(note).Append('\n');
+                foreach (string note in layer.Notes)
+                {
+                    // The panel already shows parking totals. Keep per-way details in the saved reports.
+                    if (entriesPerOutcome != int.MaxValue && note.StartsWith(ParkingAreas.LotPrefix, StringComparison.Ordinal)) continue;
+                    text.Append("  Note: ").Append(note).Append('\n');
+                }
                 var listed = new Dictionary<Outcome, int>();
                 foreach (ReportEntry entry in layer.Entries)
                 {

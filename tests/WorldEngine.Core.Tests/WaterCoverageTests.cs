@@ -16,6 +16,17 @@ namespace WorldEngine.Core.Tests
         public static int Run()
         {
             _checks = 0;
+            Check(!WaterCoverage.Settled(new float[] { 1, 2 }, new float[] { 2, 1 }), "moving water can have the same volume");
+            Check(WaterCoverage.Settled(new float[] { 1, 2 }, new float[] { 1.04f, 2 }), "small ripples settle");
+            Check(!WaterCoverage.Settled(new float[] { float.NaN }, new float[] { 0 }), "invalid depths never count as settled");
+            Check(!WaterCoverage.Settled(Array.Empty<float>(), Array.Empty<float>()), "no readings cannot prove stability");
+            var sea = new bool[64 * 64];
+            sea[0] = true;
+            var land = new WaterPlan(64, 1024, sea, Array.Empty<WaterBody>());
+            var dry = WaterCoverage.DryPoints(land).ToArray();
+            Check(dry.Length > 3900 && dry.All(p => p.X > -480 || p.Z < 480), "skip the sea cell and nearby shore");
+            Check(WaterCoverage.DryReport(dry, new float[dry.Length]).StartsWith("Water at 0 of"), "dry sample count");
+            Check(WaterCoverage.DryReport(dry.Take(2).ToArray(), new float[] { 0.24f, 0.5f }).StartsWith("Water at 1 of 2"), "report flooding above the wet threshold");
             ALakeTheGameHoldsMostlyIsBuilt();
             AHalfEmptyLakeIsApproximatedWithItsShare();
             AnAlmostDryLakeIsSkippedWithItsShare();

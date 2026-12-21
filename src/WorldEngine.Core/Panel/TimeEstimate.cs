@@ -59,6 +59,12 @@ namespace WorldEngine.Core.Panel
             if (check == null || check.RoadMetres <= 0d || scalePercent <= 0 || mapSizeMetres <= 0d) return null;
             double scale = scalePercent / 100d;
             double roads = check.RoadMetres / 1000d * ScaleAdvice.AreaShare(scale) * RoadPiecesPerKilometre;
+            return FromRoadCount(roads, scale, mapSizeMetres);
+        }
+
+        /// <summary>Roads counted inside the map are already clipped to the chosen scale.</summary>
+        public static WorkUnits FromRoadCount(double roads, double scale, double mapSizeMetres)
+        {
             double realKilometres = mapSizeMetres / scale / 1000d;
             return new WorkUnits(roads, roads * PathPiecesPerRoadPiece, roads * TrackPiecesPerRoadPiece, realKilometres * realKilometres * TreesPerSquareKilometre);
         }
